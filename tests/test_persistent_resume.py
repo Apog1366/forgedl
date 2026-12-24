@@ -901,7 +901,6 @@ async def test_persistent_resume_no_validators(http_server):
         database.close()
 
 
-
 # ---------------------------------------------------------------------------
 # Phase 8: controlled local HTTP server fixture (Range requests, recorded)
 # ---------------------------------------------------------------------------

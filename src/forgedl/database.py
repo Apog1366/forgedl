@@ -443,6 +443,7 @@ class DownloadDatabase:
                         f"Chunk download_id {chunk.download_id} does not match "
                         f"download id {download.id}"
                     )
+                # First delete existing chunk with same id
                 connection.execute(
                     "DELETE FROM chunks WHERE download_id = ? AND id = ?",
                     (download.id, chunk.id),
@@ -528,7 +529,6 @@ class DownloadDatabase:
 
         return [self._row_to_chunk(row) for row in rows]
 
-    @_db_lock
     def replace_chunks(self, download_id: int, chunks: list[Chunk]) -> None:
         """Atomically replace a download's complete chunk set."""
         connection = self._get_connection()
@@ -693,8 +693,7 @@ class DownloadDatabase:
                 return []
 
             chunk_rows = connection.execute(
-                f"SELECT * FROM chunks WHERE download_id IN ({placeholders}) "
-            "ORDER BY download_id, id",
+                f"SELECT * FROM chunks WHERE download_id IN ({placeholders})",
                 download_ids,
             ).fetchall()
 

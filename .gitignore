@@ -8,3 +8,4 @@ build/
 dist/
 *.rar
 node_modules/
+.aider*

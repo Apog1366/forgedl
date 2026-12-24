@@ -21,6 +21,48 @@ from .models import (
 )
 from .progress import ProgressTracker, ProgressCallbacks
 from .database import DownloadDatabase
+from .utils import get_data_dir
+
+
+IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
+
+
+def describe_failure(exc: BaseException) -> str:
+    """A failure's text for a person.
+
+    aiohttp's text for a connection that cannot be made names its TLS setting
+    (``Cannot connect to host 127.0.0.1:1 ssl:default [Connect call failed
+    ('127.0.0.1', 1)]``), even for a plain http URL. Its host, port and cause
+    are kept and the TLS setting left out; a TLS failure keeps aiohttp's text.
+    """
+
+    if isinstance(exc, aiohttp.ClientConnectorError) and not isinstance(
+        exc, aiohttp.ClientSSLError
+    ):
+        errno = exc.os_error.errno
+        if isinstance(errno, int) and errno > 0:
+            cause = os.strerror(errno)
+        else:
+            cause = exc.os_error.strerror or str(exc.os_error)
+        return f"Cannot connect to host {exc.host}:{exc.port}: {cause}"
+
+    return str(exc)
+
+
+def if_range_validator(
+    etag: str | None,
+    last_modified: str | None,
+) -> str | None:
+    """Return the validator to send in If-Range, or None for no If-Range.
+
+    A weak ETag (``W/...``) never matches in If-Range, so the server would
+    answer every range with the whole file; Last-Modified stands in for it.
+    """
+
+    if etag and not etag.startswith("W/"):
+        return etag
+
+    return last_modified or None
 
 
 class DownloadError(Exception):
@@ -136,6 +178,37 @@ class DownloadManager:
             and config.bandwidth_limit <= 0
         ):
             raise ValueError("bandwidth_limit must be positive")
+
+    @staticmethod
+    def _chunk_resume_offset(
+        download: Download,
+        chunk: Chunk,
+        temp_dir: str,
+    ) -> int:
+        """How many bytes of the chunk's file the next attempt keeps.
+
+        The bytes are kept only when an If-Range validator guards the request
+        for the rest (a changed file then answers 200, never a wrong range),
+        and only when fewer than the chunk's size are on disk; otherwise the
+        chunk starts over from its first byte.
+        """
+        # No validator means we can't safely resume
+        validator = if_range_validator(download.etag, download.last_modified)
+        if validator is None:
+            return 0
+
+        temp_path = (
+            Path(temp_dir) / f"chunk_{chunk.start_byte}_{chunk.end_byte}.tmp"
+        )
+
+        try:
+            if not temp_path.is_file():
+                return 0
+            size = temp_path.stat().st_size
+        except OSError:
+            return 0
+
+        return size if size < chunk.end_byte - chunk.start_byte else 0
 
     @property
     def max_concurrent_chunks(self) -> int:
@@ -255,7 +328,7 @@ class DownloadManager:
                         if retry_count >= config.retry_attempts:
                             raise DownloadError(
                                 f"Download failed after "
-                                f"{retry_count + 1} attempts: {exc}"
+                                f"{retry_count + 1} attempts: {describe_failure(exc)}"
                             ) from exc
 
                         retry_count += 1
@@ -593,7 +666,7 @@ class DownloadManager:
                         if retry_count >= config.retry_attempts:
                             raise DownloadError(
                                 f"Download failed after "
-                                f"{retry_count + 1} attempts: {exc}"
+                                f"{retry_count + 1} attempts: {describe_failure(exc)}"
                             ) from exc
 
                         retry_count += 1
@@ -828,6 +901,10 @@ class DownloadManager:
             download.total_bytes = metadata["total_bytes"]
             download.etag = metadata["etag"]
             download.last_modified = metadata["last_modified"]
+
+            # A new plan owns no bytes yet: files left from an earlier
+            # download with the same id and path must not be resumed.
+            self._cleanup_temp_dir(self._get_chunk_temp_dir(download))
 
             chunks = self._plan_chunks(
                 download.id,
@@ -1273,13 +1350,23 @@ class DownloadManager:
         config: DownloadConfig,
         temp_dir: str,
     ) -> None:
-        """Download a single chunk with retries."""
+        """Download a single chunk with retries.
+
+        Each attempt resumes after the bytes the chunk keeps on disk. An
+        attempt that kept new bytes does not count against
+        ``config.retry_attempts``: a link that drops every few hundred
+        kilobytes still finishes, while one that makes no progress gives up.
+        """
 
         chunk.status = ChunkStatus.DOWNLOADING
         chunk.error = None
 
-        retry_count = 0
-        backoff = min(1.0, config.retry_backoff_max)
+        retries = 0  # every retry of this chunk, for its telemetry
+        stalled = 0  # retries since the chunk last kept new bytes
+        initial_backoff = min(1.0, config.retry_backoff_max)
+        backoff = initial_backoff
+        kept = self._chunk_resume_offset(download, chunk, temp_dir)
+        chunk.downloaded_bytes = kept
 
         # Report chunk start
         if self._progress_tracker:
@@ -1288,7 +1375,7 @@ class DownloadManager:
                 chunk.id,
                 chunk.start_byte,
                 chunk.end_byte,
-                0,
+                chunk.downloaded_bytes,
                 chunk.status.value,
                 chunk.retries,
                 chunk.error,
@@ -1353,8 +1440,9 @@ class DownloadManager:
             except (
                 aiohttp.ClientError,
                 asyncio.TimeoutError,
+                DownloadError,
             ) as exc:
-                chunk.error = str(exc)
+                chunk.error = describe_failure(exc)
                 chunk.status = ChunkStatus.FAILED
 
                 # Persist chunk failure
@@ -1374,14 +1462,28 @@ class DownloadManager:
                         chunk.error,
                     )
 
-                if retry_count >= config.retry_attempts:
+                if isinstance(exc, DownloadError) and not exc.retryable:
+                    raise
+
+                # The attempt kept new bytes: the link works, it only drops.
+                now_kept = self._chunk_resume_offset(download, chunk, temp_dir)
+                if now_kept > kept:
+                    stalled = 0
+                    backoff = initial_backoff
+                kept = now_kept
+
+                if stalled >= config.retry_attempts:
+                    if isinstance(exc, DownloadError):
+                        raise
+
                     raise DownloadError(
                         "Chunk download failed after "
-                        f"{retry_count + 1} attempts: {exc}",
+                        f"{retries + 1} attempts: {describe_failure(exc)}",
                         retryable=True,
                     ) from exc
 
-                retry_count += 1
+                stalled += 1
+                retries += 1
 
                 await asyncio.sleep(backoff)
 
@@ -1390,46 +1492,7 @@ class DownloadManager:
                     config.retry_backoff_max,
                 )
 
-                chunk.retries = retry_count
-                chunk.status = ChunkStatus.DOWNLOADING
-
-            except DownloadError as exc:
-                chunk.error = str(exc)
-                chunk.status = ChunkStatus.FAILED
-
-                # Persist chunk failure
-                if self._database:
-                    self._database.update_chunk(chunk)
-
-                # Report chunk failure
-                if self._progress_tracker:
-                    self._progress_tracker.update_chunk(
-                        download.id,
-                        chunk.id,
-                        chunk.start_byte,
-                        chunk.end_byte,
-                        chunk.downloaded_bytes,
-                        chunk.status.value,
-                        chunk.retries,
-                        chunk.error,
-                    )
-
-                if (
-                    not exc.retryable
-                    or retry_count >= config.retry_attempts
-                ):
-                    raise
-
-                retry_count += 1
-
-                await asyncio.sleep(backoff)
-
-                backoff = min(
-                    backoff * config.retry_backoff_base,
-                    config.retry_backoff_max,
-                )
-
-                chunk.retries = retry_count
+                chunk.retries = retries
                 chunk.status = ChunkStatus.DOWNLOADING
 
     def _aggregate_downloaded_bytes(self, download: Download) -> int:
@@ -1460,7 +1523,7 @@ class DownloadManager:
         config: DownloadConfig,
         temp_dir: str,
     ) -> None:
-        """Attempt to download a single chunk."""
+        """Attempt to download a single chunk, after the bytes it keeps."""
 
         temp_path = (
             Path(temp_dir)
@@ -1469,16 +1532,19 @@ class DownloadManager:
 
         chunk.temp_path = temp_path
 
+        resume_from = self._chunk_resume_offset(download, chunk, temp_dir)
+        request_start = chunk.start_byte + resume_from
+
         range_header = (
-            f"bytes={chunk.start_byte}-{chunk.end_byte - 1}"
+            f"bytes={request_start}-{chunk.end_byte - 1}"
         )
 
-        headers = {"Range": range_header}
+        headers = {"Range": range_header, **IDENTITY_ENCODING}
 
-        if download.etag:
-            headers["If-Range"] = download.etag
-        elif download.last_modified:
-            headers["If-Range"] = download.last_modified
+        validator = if_range_validator(download.etag, download.last_modified)
+
+        if validator:
+            headers["If-Range"] = validator
 
         async with self._http_semaphore, session.get(
             download.url,
@@ -1517,7 +1583,7 @@ class DownloadManager:
             range_end = int(match.group(2))
             range_total = match.group(3)
 
-            if range_start != chunk.start_byte:
+            if range_start != request_start:
                 raise DownloadError(
                     "Server returned incorrect range start"
                 )
@@ -1574,7 +1640,7 @@ class DownloadManager:
 
             if (
                 response.content_length is not None
-                and response.content_length != expected_size
+                and response.content_length != expected_size - resume_from
             ):
                 raise DownloadError(
                     "Content-Length does not match requested range"
@@ -1601,9 +1667,12 @@ class DownloadManager:
                     "Last-Modified changed during download"
                 )
 
-            bytes_written = 0
+            # The chunk's file holds its first bytes_written bytes: the kept
+            # ones, then this attempt's, appended.
+            bytes_written = resume_from
+            chunk.downloaded_bytes = bytes_written
 
-            with temp_path.open("wb") as file:
+            with temp_path.open("ab" if resume_from else "wb") as file:
                 async for chunk_data in response.content.iter_chunked(
                     64 * 1024
                 ):
@@ -1628,9 +1697,12 @@ class DownloadManager:
                         )
 
             if bytes_written != expected_size:
+                # A short body is a dropped transfer: the next attempt
+                # resumes after it. A long one is the server's error.
                 raise DownloadError(
                     f"Chunk size mismatch: expected "
-                    f"{expected_size}, got {bytes_written}"
+                    f"{expected_size}, got {bytes_written}",
+                    retryable=bytes_written < expected_size,
                 )
 
             chunk.downloaded_bytes = bytes_written
@@ -1731,8 +1803,8 @@ class DownloadManager:
 
     def _get_chunk_temp_dir(self, download: Download) -> str:
         """Get a stable temporary directory for chunk storage."""
-        # Use a deterministic path based on download ID and output path
-        base_dir = Path.home() / ".local" / "share" / "forgedl" / "chunks"
+        # Use XDG-compliant data directory for chunk storage
+        base_dir = get_data_dir() / "chunks"
         base_dir.mkdir(parents=True, exist_ok=True)
 
         # Create a directory named after the download ID and output filename

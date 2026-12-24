@@ -186,3 +186,35 @@ def test_config_with_all_defaults(tmp_path: Path, monkeypatch) -> None:
     loaded = manager.load_config()
 
     assert loaded == DownloadConfig()
+
+
+def test_default_download_directory_is_loaded_from_persisted_config(tmp_path: Path, monkeypatch) -> None:
+    """The default_download_directory setting round-trips through config.toml."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    manager = ConfigManager()
+    config = DownloadConfig(default_download_directory=str(tmp_path / "dl"))
+    manager.save_config(config)
+
+    loaded = manager.load_config()
+    assert loaded.default_download_directory == str(tmp_path / "dl")
+
+
+def test_default_download_directory_survives_config_reload(tmp_path: Path, monkeypatch) -> None:
+    """A fresh ConfigManager load (service restart simulation) sees the same value."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    manager = ConfigManager()
+    config = DownloadConfig(default_download_directory=str(tmp_path / "dl"))
+    manager.save_config(config)
+
+    reloaded = ConfigManager().load_config()
+    assert reloaded.default_download_directory == str(tmp_path / "dl")
+
+
+def test_invalid_default_download_directory_rejected(tmp_path: Path) -> None:
+    """A default_download_directory that names a file is rejected."""
+    not_a_dir = tmp_path / "not_a_dir"
+    not_a_dir.write_text("x")
+    with pytest.raises(ValueError):
+        DownloadConfig(default_download_directory=str(not_a_dir))

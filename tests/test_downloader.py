@@ -326,3 +326,86 @@ async def test_download_many_rejects_duplicate_destinations(
 
     with pytest.raises(ValueError, match="same destination"):
         await manager.download_many(downloads, config)
+
+
+# ---------------------------------------------------------------------------
+# Phase 6: pause/resume/cancel manager contract
+# ---------------------------------------------------------------------------
+
+async def test_manager_request_pause_marks_paused_and_is_idempotent() -> None:
+    """request_pause/clear_pause/is_paused contract on DownloadManager."""
+    from forgedl.downloader import DownloadManager
+
+    mgr = DownloadManager()
+    mgr.request_pause(1)
+    assert mgr.is_paused(1)
+    # Idempotent: a second request must not raise.
+    mgr.request_pause(1)
+    assert mgr.is_paused(1)
+    mgr.clear_pause(1)
+    assert not mgr.is_paused(1)
+    # Clearing again is a no-op.
+    mgr.clear_pause(1)
+
+
+async def test_manager_request_pause_cancels_tracked_chunk_tasks() -> None:
+    """request_pause cancels in-flight chunk tasks registered for the
+    download, and only for that download."""
+    from forgedl.downloader import DownloadManager
+
+    mgr = DownloadManager()
+
+    async def _sleep():
+        await asyncio.sleep(30)
+
+    t1 = asyncio.create_task(_sleep())
+    t2 = asyncio.create_task(_sleep())
+    mgr._chunk_tasks.setdefault(1, set()).update({t1, t2})
+
+    mgr.request_pause(1)
+    assert mgr.is_paused(1)
+    await asyncio.sleep(0)
+    assert t1.cancelled()
+    assert t2.cancelled()
+
+
+async def test_manager_request_pause_leaves_other_download_tasks_running() -> None:
+    """request_pause only cancels tasks belonging to the target download."""
+    from forgedl.downloader import DownloadManager
+
+    mgr = DownloadManager()
+
+    async def _sleep():
+        await asyncio.sleep(30)
+
+    t1 = asyncio.create_task(_sleep())
+    t2 = asyncio.create_task(_sleep())
+    mgr._chunk_tasks.setdefault(1, set()).add(t1)
+    mgr._chunk_tasks.setdefault(2, set()).add(t2)
+
+    mgr.request_pause(1)
+    await asyncio.sleep(0)
+    assert t1.cancelled()
+    assert not t2.cancelled()
+    t2.cancel()
+
+
+async def test_download_chunks_skips_paused_download() -> None:
+    """While a download is paused, no new chunk tasks are scheduled."""
+    from forgedl.downloader import DownloadManager
+    from forgedl.models import Chunk, ChunkStatus, DownloadConfig
+
+    mgr = DownloadManager()
+    chunk = Chunk(
+        download_id=1,
+        id=1,
+        start_byte=0,
+        end_byte=10,
+        status=ChunkStatus.PENDING,
+    )
+    mgr._paused_download_ids.add(1)
+
+    await mgr._download_chunks(None, None, [chunk], DownloadConfig(), "/tmp")
+
+    # No chunk tasks were created for the paused download.
+    assert mgr._chunk_tasks == {}

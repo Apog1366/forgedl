@@ -331,8 +331,9 @@ src/forgedl/
 
 ### 8. Concurrency
 - Clarify global request limits (default: 8 concurrent HTTP requests) vs per-file chunk limits (default: 4 concurrent chunks).
-- Use semaphores to enforce these limits and ensure task scheduling is bounded.
+- Use asyncio.Semaphore to enforce these limits and ensure task scheduling is bounded.
 - Prioritize chunk scheduling based on download progress and chunk size.
+- Note: The implementation uses asyncio.Semaphore rather than a custom ConcurrencyLimiter class, as specified in the architecture specification. Semaphores cannot adjust limits at runtime, so if dynamic limit changes are needed, a new semaphore should be created.
 
 ## 14. Repository Inventory
 

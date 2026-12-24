@@ -536,3 +536,23 @@ def test_chunk_status_values() -> None:
     assert ChunkStatus.CANCELLED.value == "cancelled"
     assert ChunkStatus.VERIFYING.value == "verifying"
     assert ChunkStatus.VERIFIED.value == "verified"
+
+
+def test_download_config_default_download_directory() -> None:
+    """DownloadConfig exposes the new default_download_directory field."""
+    config = DownloadConfig(default_download_directory="/tmp/dl")
+    assert config.default_download_directory == "/tmp/dl"
+
+
+def test_download_config_default_download_directory_empty_normalized() -> None:
+    """An empty string is normalized to None."""
+    config = DownloadConfig(default_download_directory="")
+    assert config.default_download_directory is None
+
+
+def test_download_config_invalid_default_download_directory(tmp_path: Path) -> None:
+    """A default_download_directory that is an existing file is rejected."""
+    not_a_dir = tmp_path / "not_a_dir"
+    not_a_dir.write_text("x")
+    with pytest.raises(ValueError):
+        DownloadConfig(default_download_directory=str(not_a_dir))

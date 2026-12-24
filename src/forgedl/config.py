@@ -42,21 +42,10 @@ class ConfigManager:
                 config_data["max_concurrent_files"] = config_data.pop("max_concurrent")
             
             # Build config with only known fields to avoid TypeError from unknown keys
-            known_fields = {
-                "chunk_size": DownloadConfig.chunk_size,
-                "min_file_size": DownloadConfig.min_file_size,
-                "min_chunk_size": DownloadConfig.min_chunk_size,
-                "max_concurrent_files": DownloadConfig.max_concurrent_files,
-                "max_concurrent_chunks_per_file": DownloadConfig.max_concurrent_chunks_per_file,
-                "max_http_requests": DownloadConfig.max_http_requests,
-                "timeout": DownloadConfig.timeout,
-                "retry_attempts": DownloadConfig.retry_attempts,
-                "retry_backoff_base": DownloadConfig.retry_backoff_base,
-                "retry_backoff_max": DownloadConfig.retry_backoff_max,
-                "max_redirects": DownloadConfig.max_redirects,
-                "bandwidth_limit": DownloadConfig.bandwidth_limit,
-                "max_concurrent": DownloadConfig.max_concurrent,
-            }
+            # Use __annotations__ instead of class attribute access (which is quirky
+            # for this dataclass) to get the list of known field names.
+            annotation_names = list(DownloadConfig.__annotations__.keys())
+            known_fields = {name: None for name in annotation_names}
             
             filtered_config = {k: v for k, v in config_data.items() if k in known_fields}
             return DownloadConfig(**filtered_config)
@@ -83,6 +72,8 @@ class ConfigManager:
             "max_redirects": config.max_redirects,
             "bandwidth_limit": config.bandwidth_limit,
             "max_concurrent": config.max_concurrent,
+            "download_dir": config.download_dir,
+            "default_download_directory": config.default_download_directory,
         }
 
         with self.config_file.open("w", encoding="utf-8") as file:

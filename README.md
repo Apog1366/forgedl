@@ -55,6 +55,22 @@ Configuration:
 Database:
 `~/.local/share/forgedl/downloads.db`
 
+## Web interface
+
+The service can also serve the built frontend:
+
+```bash
+python -m forgedl.service
+```
+
+Default host and port: `127.0.0.1:8090`. Override with `--web-host` /
+`--web-port`, or the `FORGEDL_WEB_HOST` / `FORGEDL_WEB_PORT` environment
+variables. Frontend assets are read from `frontend/dist` by default, or
+from the directory given by `FORGEDL_WEB_DIST`.
+
+Runtime directory for the IPC socket and lock files:
+`--runtime-dir` (default `$XDG_RUNTIME_DIR`, else `~/.cache/forgedl`).
+
 ## Development
 
 Run tests:

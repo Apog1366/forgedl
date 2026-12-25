@@ -1488,8 +1488,23 @@ class Dashboard:
             return f"{hours}h {minutes}m"
 
     def _calculate_global_speed(self) -> float:
-        """Calculate aggregate download speed."""
-        return sum(d.speed_bytes_per_sec for d in self.downloads.values())
+        """Calculate aggregate download speed.
+
+        Only includes downloads with active status and recent speed samples
+        to prevent stale samples from distorting the aggregate during
+        concurrent downloads. A speed sample is considered recent if the
+        download was updated within the last 2 seconds (the rolling window
+        used by SpeedCalculator is 1 second). When ``updated_at`` is zero
+        (not yet set, e.g. from a fresh IPC connection), the download is
+        included to avoid hiding active transfers.
+        """
+        now = time.monotonic()
+        return sum(
+            d.speed_bytes_per_sec
+            for d in self.downloads.values()
+            if d.status in ("downloading", "verifying")
+            and (d.updated_at == 0 or now - d.updated_at < 2.0)
+        )
 
     def _render_header(self) -> Panel:
         """Render the dashboard header."""
@@ -1503,7 +1518,12 @@ class Dashboard:
             failed = sum(1 for d in self.downloads.values() if d.status == "failed")
             queued = sum(1 for d in self.downloads.values() if d.status in ("pending", "queued"))
 
-        total_speed = sum(d.speed_bytes_per_sec for d in self.downloads.values() if d.status in ("downloading", "verifying"))
+        total_speed = sum(
+            d.speed_bytes_per_sec
+            for d in self.downloads.values()
+            if d.status in ("downloading", "verifying")
+            and (d.updated_at == 0 or time.monotonic() - d.updated_at < 2.0)
+        )
 
         content = f"""[bold bright_cyan]Forge-DL - CLI Dashboard[/]
 

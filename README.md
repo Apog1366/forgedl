@@ -313,6 +313,4 @@ Contributions are welcome. Please:
 
 ## License
 
-MIT
-
-See the [LICENSE](LICENSE) file for full details.
+This project uses the [Apache License 2.0](LICENSE) - see the [LICENSE](LICENSE) file for full details.

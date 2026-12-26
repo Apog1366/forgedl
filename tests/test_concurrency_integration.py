@@ -307,6 +307,29 @@ async def test_a_raised_limit_starts_the_downloads_that_wait(
     await _finish(service)
 
 
+async def test_a_download_that_waits_takes_the_settings_as_it_starts(
+    make_service, files: FileServer, tmp_path: Path
+) -> None:
+    """#140: a download that waits for its slot while a SET_CONFIG changes
+    max_http_requests starts under the new limit. It held the settings of when
+    it was added, and failed as it started: 'HTTP concurrency limit changed
+    from 2 to 8'."""
+    service = make_service(limit=1)
+    ids = _add(service, files, tmp_path)
+    await _until(lambda: _fetched(files) == {"a.bin"})
+
+    reply = service.set_config({"max_http_requests": 2})
+
+    assert reply["status"] == "updated"
+    files.release()
+    await _finish(service)
+    for download_id, name in zip(ids, NAMES, strict=True):
+        record = service.database.get_download(download_id)
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "out" / name).read_bytes() == PAYLOAD
+    assert _fetched(files) == set(NAMES)
+
+
 async def test_a_stop_leaves_a_waiting_download_paused_and_never_started(
     make_service, files: FileServer, tmp_path: Path
 ) -> None:

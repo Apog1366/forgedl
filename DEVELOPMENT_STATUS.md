@@ -114,7 +114,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
   `list`, `info` and the app show it: a resume recorded it downloading as it waited.
   One left pending by a crash (`kill -9`) is paused by the next start (#140).
 - `SET_CONFIG` in a running service applies a new `max_http_requests` at once; it
-  failed with an internal error (#124). No command sends it yet.
+  failed with an internal error (#124). No command sends it yet. A download that waits
+  for its turn takes the settings as it starts, so it runs under the new limit; it
+  failed as it started, `HTTP concurrency limit changed from 2 to 8` (#140).
 - `download` of a URL that is not HTTP or HTTPS is refused by the service too, for
   every client, and nothing is recorded (#124).
 

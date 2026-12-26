@@ -203,7 +203,9 @@ one-stream path.
 
 Every request, the probe and the HEAD included, waits for a place among
 `max_http_requests` (8) requests at once, all downloads together (one
-`asyncio.Semaphore`, made at the first download; a different limit needs a restart).
+`asyncio.Semaphore`, made at the first download; a `SET_CONFIG` replaces it with one
+of its new limit, `set_http_limit`, and a download that starts later with another
+limit fails: the service gives each its settings as it starts, section 6.3).
 Redirects are followed, up to aiohttp's own limit.
 
 ### 5.2 Content encoding
@@ -407,12 +409,17 @@ task takes a slot before it fetches a byte and holds it until its download ends;
 every slot taken it waits, recorded pending (an added, retried or resumed download)
 until the downloader starts it and records it downloading, and the first to wait is
 the first to run. A resume recorded it downloading as it waited, so `resume --all` of
-more downloads than the limit showed all of them downloading (#140). A pause, a cancel or a delete
-of a download that waits stops its task as any other's, so it leaves the line and
-takes no slot. A `SET_CONFIG` that raises the limit starts the downloads that wait at
-once; one that lowers it stops none. A stop ends every wait at once (no download
-starts while it waits, section 6.1), and the downloads that waited are left paused,
-as the stop leaves those it stops.
+more downloads than the limit showed all of them downloading (#140). A pause, a
+cancel or a delete of a download that waits stops its task as any other's, so it
+leaves the line and takes no slot. A `SET_CONFIG` that raises the limit starts the
+downloads that wait at once; one that lowers it stops none. A stop ends every wait at
+once (no download starts while it waits, section 6.1), and the downloads that waited
+are left paused, as the stop leaves those it stops.
+
+A download takes the service's settings (`DownloadService.config`) as it gets its
+slot, not as it was given, so a `SET_CONFIG` while it waits applies to it. It took
+those of when it was given, and after a `SET_CONFIG` that changed `max_http_requests`
+it failed as it started: `HTTP concurrency limit changed from 2 to 8` (#140).
 
 A destination that names a folder that exists is recorded
 as the URL's file name in that folder, so `-o ~/Downloads` saves in it (#54), and a

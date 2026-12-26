@@ -3,7 +3,8 @@
 This module provides the core service functionality for handling
 download operations, progress broadcasting, and state management.
 
-Configuration Semantics:
+Configuration Semantics (a new download is one that starts: a download that
+waits for its turn takes the settings of when it gets it, #140):
 - chunk_size, min_file_size, min_chunk_size: Apply immediately to new downloads
 - max_concurrent_files: The downloads that run at once (:mod:`.slots`); a raised
   limit starts the downloads that wait at once
@@ -673,10 +674,7 @@ class DownloadService:
 
     # -- a download's task -------------------------------------------------------
     def _start_task(
-        self,
-        download: Download,
-        config: DownloadConfig,
-        owns_partial_file: bool = False,
+        self, download: Download, owns_partial_file: bool = False
     ) -> asyncio.Task:
         """Run ``download`` in a task of its own, held in :attr:`download_tasks`
         until it ends (``owns_partial_file``: as the downloader's, the file at
@@ -686,9 +684,7 @@ class DownloadService:
         the same turn of the loop as the retry or resume that started it)
         never enters :meth:`_run_download`, so its ``finally`` never drops
         it; its done callback does (#69)."""
-        task = asyncio.create_task(
-            self._run_download(download, config, owns_partial_file)
-        )
+        task = asyncio.create_task(self._run_download(download, owns_partial_file))
         self.download_tasks[download.id] = task
         task.add_done_callback(lambda ended: self._forget_task(download.id, ended))
         return task
@@ -706,20 +702,22 @@ class DownloadService:
         return self.download_tasks.get(download_id) is asyncio.current_task()
 
     async def _run_download(
-        self,
-        download: Download,
-        config: DownloadConfig,
-        owns_partial_file: bool = False,
+        self, download: Download, owns_partial_file: bool = False
     ) -> None:
         """Download ``download`` in its task, once a slot is free
         (:attr:`download_slots`), and record how the task ended: stopped
         (:meth:`_record_stopped`) or failed. A task stopped while it waits for
-        a slot is recorded as one stopped while it runs."""
+        a slot is recorded as one stopped while it runs.
+
+        The download takes the service's settings as it starts, not as it was
+        given: a SET_CONFIG while it waited changed them, and a
+        ``max_http_requests`` other than the downloader's limit failed it as
+        it started (``HTTP concurrency limit changed from 2 to 8``, #140)."""
         try:
             async with self.download_slots:
                 await self.download_manager.download(
                     download,
-                    config,
+                    self.config or DownloadConfig(),
                     self._sites.get(download.id),
                     owns_partial_file=owns_partial_file,
                 )
@@ -853,7 +851,7 @@ class DownloadService:
         if site is not None:
             self._sites[download.id] = site
 
-        self._start_task(download, self.config or DownloadConfig())
+        self._start_task(download)
         self._publish_download(EventType.ADDED, download.id)
 
         reply = {
@@ -974,9 +972,7 @@ class DownloadService:
         # A download paused in one stream with no ETag or Last-Modified keeps
         # its own partial file at its destination, which it starts over (#69).
         _, own = _unresumable_file(download)
-        self._start_task(
-            download, self.config or DownloadConfig(), owns_partial_file=own
-        )
+        self._start_task(download, owns_partial_file=own)
 
         download.status = DOWNLOAD_COMMANDS[DownloadCommand.RESUME].target
         self.database.update_download(download)
@@ -1050,9 +1046,7 @@ class DownloadService:
         if site is not None:
             self._sites[download.id] = site
 
-        self._start_task(
-            download, self.config or DownloadConfig(), owns_partial_file=own
-        )
+        self._start_task(download, owns_partial_file=own)
         self._telemetry_collector.remove_download(download.id)
         self._publish_download(EventType.RESUMED, download.id)
 
@@ -1656,9 +1650,7 @@ class DownloadService:
                 _clear_verification(download)
                 self.database.update_download(download)
 
-                self._start_task(
-                    download, self.config or DownloadConfig(), owns_partial_file=own
-                )
+                self._start_task(download, owns_partial_file=own)
                 self._telemetry_collector.remove_download(download.id)
                 self._publish_download(EventType.RESUMED, download.id)
 
@@ -1754,9 +1746,7 @@ class DownloadService:
             # Try to schedule resume; its own partial file, as resume_download.
             try:
                 _, own = _unresumable_file(download)
-                self._start_task(
-                    download, self.config or DownloadConfig(), owns_partial_file=own
-                )
+                self._start_task(download, owns_partial_file=own)
 
                 download.status = DOWNLOAD_COMMANDS[DownloadCommand.RESUME].target
                 self.database.update_download(download)

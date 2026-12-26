@@ -548,5 +548,9 @@ is made.
   the limit at 4 showed all nine downloading, five of them moving no byte. A download
   a crash (`kill -9`) left pending is paused by the service's next start, as one it
   left downloading; it stayed pending with nothing to start it (#140).
+- A download that waits for its turn (`max_concurrent_files`) takes the service's
+  settings as it starts, not as it was added: after a `SET_CONFIG` that changed
+  `max_http_requests`, it failed as it started with `HTTP concurrency limit changed
+  from 2 to 8` (#140).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

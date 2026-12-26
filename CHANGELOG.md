@@ -586,5 +586,6 @@ is made.
   `-a` every one. It counted only the completed ones: with 1 verified and 2
   completed, `flush -c` said `Would delete 2 completed download record(s)` where
   `forgedl flush` listed 3 (#141).
+- The interactive app keeps the newest answer and downloads in view on a short window (#150).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

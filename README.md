@@ -59,6 +59,10 @@ forgedl
 - It takes typed commands at the prompt at the bottom. Each command's answer shows in
   the output area when it comes; typing and the list go on while a command waits for
   the service.
+- In a window too short for the list and the answers, it keeps the newest in view:
+  the end of the newest answer, the newest downloads and the `Downloads:` count. A
+  line such as `18 earlier downloads not shown` takes the place of the oldest rows,
+  and the older answers go before the start of the newest.
 - While a `service stop` or `service restart` waits for the running downloads, it
   shows `STOPPING`: the service starts no download then.
 - When the service goes, it shows `DISCONNECTED`, reconnects by itself when the

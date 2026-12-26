@@ -103,13 +103,13 @@ async def running_app(service: AsyncFakeService):
         )
         dashboard._producer = producer
         rendered = []  # each snapshot the dashboard drew, in order
-        draw = dashboard._render
+        draw = dashboard._screen
 
         def spy(snapshot):
             rendered.append(snapshot)
             return draw(snapshot)
 
-        dashboard._render = spy
+        dashboard._screen = spy
         task = asyncio.ensure_future(dashboard.run_async())
         app = SimpleNamespace(
             dashboard=dashboard,

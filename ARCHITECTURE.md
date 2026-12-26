@@ -948,11 +948,22 @@ loop, prompt_toolkit's, and starts no thread beside it:
   logger's warnings show there too while the app runs. Each answer's markup is parsed
   when it comes, with its style as the base of its text, so no closing tag follows its
   last value (#58). Rich lays the screen's text out at the width prompt_toolkit gives
-  its window (`_RichTextControl`), not at the console's (`COLUMNS`, else the
+  its window (`_ScreenControl`), not at the console's (`COLUMNS`, else the
   terminal's), so a line wider than the window goes on to the next one; a word too
   long for a line, as a path or a SHA-256, is broken at its edge. Should
   prompt_toolkit count a character's cells otherwise than Rich, the window wraps the
   rest of the line, so none is cut (#141).
+- The output area, all of the window but the input line, shows what its height holds
+  (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
+  rows, the count line and the answers), `_ScreenControl` lays each out at the
+  window's width, and `_shown` takes the first of `_giving_way`'s that fits. There
+  the parts give way in one order, each step once the one before is spent: the
+  oldest rows, a dim line that says how many are not shown in their place, down to
+  the newest row; the older answers, then the start of the newest, whose end stays;
+  the blank lines and the Output heading; the title and the service line; the
+  hidden-rows line, the newest row and the count line; last, the newest answer's last
+  line. The input line never gives way, and a resize redraws by the same order. Of
+  the rows and the answers, only those that can show in the window are laid out.
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

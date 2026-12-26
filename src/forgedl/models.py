@@ -417,8 +417,10 @@ class CommandRule(NamedTuple):
 # given a download in any other state with an error naming that state, and
 # leaves the download as it was: its state, its error and any running task.
 # Download.can_transition_to, above, is the changes the downloader may make;
-# this table is apart from it, since retry takes a failed or cancelled download
-# back to pending, a change that one does not list.
+# this table is apart from it, since retry and resume take a download back to
+# pending, changes that one does not list. A resumed download, as an added or a
+# retried one, is pending until it has a slot (max_concurrent_files) and the
+# downloader starts it, which records it downloading (#140).
 DOWNLOAD_COMMANDS: dict[DownloadCommand, CommandRule] = {
     DownloadCommand.PAUSE: CommandRule(
         frozenset({DownloadStatus.PENDING, DownloadStatus.DOWNLOADING}),
@@ -426,7 +428,7 @@ DOWNLOAD_COMMANDS: dict[DownloadCommand, CommandRule] = {
     ),
     DownloadCommand.RESUME: CommandRule(
         frozenset({DownloadStatus.PAUSED}),
-        DownloadStatus.DOWNLOADING,
+        DownloadStatus.PENDING,
     ),
     DownloadCommand.CANCEL: CommandRule(
         frozenset({

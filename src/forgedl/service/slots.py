@@ -3,8 +3,8 @@
 The service runs each download in a task of its own. Before the task fetches a
 byte, it takes one of :class:`DownloadSlots`' slots, and it holds it until the
 download ends, however it ends. With every slot taken, a download waits for one
-in the order it came, recorded as it was given (pending, for one added or
-retried), and the first to wait is the first to run.
+in the order it came, recorded pending (added, retried or resumed, #140) until
+the downloader starts it, and the first to wait is the first to run.
 
 - The limit is read each time a slot is given, so a SET_CONFIG that raises it
   starts the downloads that wait at once (:meth:`DownloadSlots.wake`); one that

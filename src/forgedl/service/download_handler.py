@@ -948,6 +948,10 @@ class DownloadService:
     def resume_download(self, params: dict) -> dict:
         """Handle RESUME_DOWNLOAD request: start a paused download again.
 
+        It is recorded pending, as an added one, and the downloader records it
+        downloading as it starts: at once with a slot free, else once one is
+        (:attr:`download_slots`, #140).
+
         A ``site`` (as :meth:`add_download`) replaces the one the download
         had; without one it resumes with the one it had, if the service
         still holds it. While a stop waits it is refused (503).
@@ -1686,8 +1690,10 @@ class DownloadService:
     def bulk_resume_downloads(self, params: dict) -> dict:
         """Handle BULK_RESUME_DOWNLOADS request.
 
-        Resume all eligible PAUSED downloads that have valid resume state.
-        While a stop waits it is refused (503).
+        Resume all eligible PAUSED downloads that have valid resume state,
+        each recorded pending until it starts, as :meth:`resume_download`
+        records one: past ``max_concurrent_files`` the others wait their turn
+        (#140). While a stop waits it is refused (503).
         """
         refused = self._stopping()
         if refused is not None:

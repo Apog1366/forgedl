@@ -203,9 +203,13 @@ An ID with no download prints `Download ID 7 not found.` and exits 1.
 | Command | Accepts a download that is | Puts it in |
 |---------|----------------------------|------------|
 | `pause` | pending, downloading | paused |
-| `resume` | paused | downloading |
+| `resume` | paused | pending |
 | `cancel` | pending, downloading, paused | cancelled |
 | `retry` | failed, cancelled | pending |
+
+A resumed or retried download is pending, as an added one, until it starts: then it
+is downloading. It starts at once, or with `max_concurrent_files` downloads running,
+once one of them ends (#140).
 
 A command given a download in another state is refused and changes nothing: the
 command prints the service's error, naming the state, and exits 1.
@@ -289,6 +293,11 @@ goes on after the bytes it kept, when the server's file has not changed (see
 [ARCHITECTURE.md](ARCHITECTURE.md#55-resuming-a-download)). A download paused in one
 stream from a server with no byte ranges and no ETag or Last-Modified starts over, as
 `retry` starts it: its partial file is written over once the server sends the file.
+
+A resumed download is `pending` until it starts, then `downloading`. With
+`max_concurrent_files` downloads running, it waits its turn pending, as an added one
+does: `resume --all` of nine downloads with the limit at 4 shows 4 downloading and 5
+pending (#140).
 
 A download whose destination another pending, downloading or paused download saves to
 is not resumed: `Cannot resume: PATH is already the destination of download 4

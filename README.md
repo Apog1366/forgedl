@@ -290,9 +290,9 @@ when they end, until `forgedl service stop`.
 
 `forgedl service stop` lets running downloads finish for its `--timeout` (5 seconds
 by default), then pauses the rest; a download that waits for its turn
-(`max_concurrent_files`) is paused at once. A download that was running when the service
-stopped, by a stop or otherwise, is paused by its next start at the latest;
-`forgedl resume` goes on with it.
+(`max_concurrent_files`) is paused at once. A download that was running or waiting for
+its turn when the service stopped, by a stop or otherwise, is paused by its next start
+at the latest; `forgedl resume` goes on with it.
 
 ### Where its files are
 

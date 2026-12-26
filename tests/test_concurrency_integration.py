@@ -17,7 +17,7 @@ import pytest
 
 from forgedl.database import DownloadDatabase
 from forgedl.downloader import DownloadManager
-from forgedl.models import DownloadConfig, DownloadStatus
+from forgedl.models import Download, DownloadConfig, DownloadStatus
 from forgedl.service.download_handler import DownloadService
 from forgedl.service.lifecycle import ServiceLifecycle
 from forgedl.service.slots import DownloadSlots
@@ -243,6 +243,53 @@ async def test_a_waiting_download_paused_is_never_fetched_until_resumed(
     await _finish(service)
     assert _status(service, b) == DownloadStatus.COMPLETED
     assert (tmp_path / "out" / "b.bin").read_bytes() == PAYLOAD
+
+
+async def test_resume_all_past_the_limit_leaves_those_that_wait_pending(
+    make_service, files: FileServer, tmp_path: Path
+) -> None:
+    """#140: a resumed download that waits for a slot is pending, as an added
+    one, not downloading with no byte moving; it is downloading once it
+    starts."""
+    service = make_service(limit=1)
+    for download_id, name in enumerate(NAMES, start=1):
+        service.database.add_download(
+            Download(
+                id=download_id,
+                url=files.url(f"/hold/{name}"),
+                output_path=tmp_path / "out" / name,
+                status=DownloadStatus.PAUSED,
+            )
+        )
+    ids = (1, 2, 3)
+
+    reply = service.bulk_resume_downloads({})
+
+    assert reply["summary"]["resumed"] == 3
+
+    def downloading() -> list[int]:
+        return [i for i in ids if _status(service, i) == DownloadStatus.DOWNLOADING]
+
+    await _until(lambda: len(downloading()) == 1)
+    await asyncio.sleep(0.2)
+    [running] = downloading()
+    waiting = [i for i in ids if i != running]
+    assert _fetched(files) == {NAMES[running - 1]}
+    assert [_status(service, i) for i in waiting] == [DownloadStatus.PENDING] * 2
+    for download_id in waiting:
+        info = service.get_download({"download_id": download_id})["download"]
+        assert info["status"] == "pending"
+    shown = {s.id: s.status for s in service.stream_snapshot().downloads}
+    assert shown == {
+        i: "downloading" if i == running else "pending" for i in ids
+    }
+
+    files.release()
+    await _finish(service)
+    for download_id, name in zip(ids, NAMES, strict=True):
+        record = service.database.get_download(download_id)
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "out" / name).read_bytes() == PAYLOAD
 
 
 async def test_a_raised_limit_starts_the_downloads_that_wait(

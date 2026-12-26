@@ -117,9 +117,13 @@ Both have eight states: `pending`, `downloading`, `completed`, `verifying`,
 | Command | Accepts a download that is | Puts it in |
 |---------|----------------------------|------------|
 | `pause` | pending, downloading | paused |
-| `resume` | paused | downloading |
+| `resume` | paused | pending |
 | `cancel` | pending, downloading, paused | cancelled |
 | `retry` | failed, cancelled | pending |
+
+A resumed or retried download is pending, as an added one, until the downloader
+starts it and records it downloading: at once, or once it has its turn (section 6.3,
+`max_concurrent_files`; #140).
 
 The service's handlers of these commands and of their `--all` forms check it
 (`Download.allows`). A command given a download in another state is refused with a
@@ -400,8 +404,10 @@ destination it recorded (`output_path`).
 
 At most `max_concurrent_files` downloads run at once (`slots.DownloadSlots`). Each
 task takes a slot before it fetches a byte and holds it until its download ends; with
-every slot taken it waits, recorded as it was given (pending for an added or retried
-download), and the first to wait is the first to run. A pause, a cancel or a delete
+every slot taken it waits, recorded pending (an added, retried or resumed download)
+until the downloader starts it and records it downloading, and the first to wait is
+the first to run. A resume recorded it downloading as it waited, so `resume --all` of
+more downloads than the limit showed all of them downloading (#140). A pause, a cancel or a delete
 of a download that waits stops its task as any other's, so it leaves the line and
 takes no slot. A `SET_CONFIG` that raises the limit starts the downloads that wait at
 once; one that lowers it stops none. A stop ends every wait at once (no download
@@ -994,9 +1000,12 @@ CREATE TABLE chunks (
 
 - A download is written with its chunks in one transaction, and a chunk plan is
   replaced whole (`replace_chunks`); deleting a download deletes its chunks.
-- At the service's start, every download that was downloading or verifying, and each
-  of its chunks that was, is marked paused (`recover_interrupted_downloads`). Nothing
-  resumes it until a `resume`. A service that crashed (`kill -9`) left those records
+- At the service's start, every download that was pending, downloading or verifying,
+  and each of its chunks that was downloading or verifying, is marked paused
+  (`recover_interrupted_downloads`). Nothing resumes it until a `resume`. A pending
+  one waited for its turn (`max_concurrent_files`) when the service ended without a
+  stop, which would have left it paused; it was left pending with no task, and no
+  `resume` took it (#140). A service that crashed (`kill -9`) left those records
   with the bytes the last pause wrote, or 0, since a chunk's record gets its bytes
   only when the chunk stops: each unfinished chunk is given the bytes its file holds,
   at most its size (`count_bytes_on_disk`), as a pause gives them (#103). A download

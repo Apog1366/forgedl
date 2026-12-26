@@ -110,7 +110,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - At most `max_concurrent_files` downloads run at once (4 by default); the others
   wait, pending, in the order they came. A pause or a cancel takes one out of the
   line, a `SET_CONFIG` that raises the limit starts those that wait, and a stop
-  leaves them paused, never started (#124).
+  leaves them paused, never started (#124). A resumed download waits pending too, as
+  `list`, `info` and the app show it: a resume recorded it downloading as it waited.
+  One left pending by a crash (`kill -9`) is paused by the next start (#140).
 - `SET_CONFIG` in a running service applies a new `max_http_requests` at once; it
   failed with an internal error (#124). No command sends it yet.
 - `download` of a URL that is not HTTP or HTTPS is refused by the service too, for

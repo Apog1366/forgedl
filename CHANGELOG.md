@@ -542,5 +542,11 @@ is made.
   timeout`: their start waited 5 s for the new service, then killed it, and starts
   took up to 4.8 s at a load of 16 to 19 on 20 CPUs. They now wait 10 s, as
   `service start` does (#135).
+- `resume` and `resume --all` record a download pending until it starts, as `download`
+  and `retry` do, so one that waits for its turn (`max_concurrent_files`) shows
+  pending in `list`, `info` and the app: `resume --all` of nine paused downloads with
+  the limit at 4 showed all nine downloading, five of them moving no byte. A download
+  a crash (`kill -9`) left pending is paused by the service's next start, as one it
+  left downloading; it stayed pending with nothing to start it (#140).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

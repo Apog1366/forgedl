@@ -250,8 +250,8 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - The version has one source, `pyproject.toml`; a changelog and a release guide
   (#18).
 - `main` holds upstream's `master` as of c7dcf04 (25 Dec 2026), merged with this
-  fork's work kept wherever the two conflict; the CHANGELOG's "Upstream merge" says
-  what was kept, adapted and left out (#124).
+  fork's work kept wherever the two conflict; the CHANGELOG's entries for #124, under
+  Added, Removed and Fixed, say what was kept, adapted and left out (#124).
 
 ## What is known to be broken
 

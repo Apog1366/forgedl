@@ -514,5 +514,10 @@ is made.
   (`... after 1 attemp`), so the cause never showed. Once a download has failed, the
   bars' first column wraps, so a long reason goes on under its start and every bar
   keeps its size, speed and percentage (#134).
+- On a busy machine, `forgedl download` and the app no longer fail to start a stopped
+  service with `Could not start background service: Service failed to start within
+  timeout`: their start waited 5 s for the new service, then killed it, and starts
+  took up to 4.8 s at a load of 16 to 19 on 20 CPUs. They now wait 10 s, as
+  `service start` does (#135).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

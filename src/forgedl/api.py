@@ -70,9 +70,10 @@ FLUSHABLE_STATUSES = (
 # How long ``download`` gives a service it has just started before its first
 # request.
 START_SETTLE = 0.5
-# How long a start waits for the new service's socket (``service start``'s
-# default ``--timeout``), and at least ``service restart``'s start.
-START_TIMEOUT = 10.0
+# How long a start waits for the new service's socket: ``service start``'s
+# default ``--timeout``, the start ``download`` and the dashboard make
+# (:func:`ensure_service`), and at least ``service restart``'s start.
+START_TIMEOUT = _lifecycle.START_TIMEOUT
 # How long a stop lets the running downloads finish before the service pauses
 # the rest and exits, unless it is told otherwise (``service stop --timeout``).
 SHUTDOWN_TIMEOUT = _lifecycle.SHUTDOWN_TIMEOUT
@@ -412,7 +413,9 @@ def ensure_service(
 ) -> bool:
     """Start the service unless it is running.
 
-    Returns True when this call started it, then waits ``settle`` seconds.
+    The start waits up to :data:`START_TIMEOUT` seconds for the service's
+    socket, as ``service start`` does. Returns True when this call started it,
+    then waits ``settle`` seconds.
 
     :raises ServiceStartFailed: when it could not be started.
     """
@@ -420,7 +423,7 @@ def ensure_service(
         lifecycle = get_lifecycle()
     if lifecycle.is_service_running():
         return False
-    started, error = lifecycle.start_detached_service()
+    started, error = lifecycle.start_detached_service(socket_timeout=START_TIMEOUT)
     if not started:
         raise ServiceStartFailed(str(error))
     if settle > 0:

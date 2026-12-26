@@ -50,7 +50,7 @@ class TestDownloadIPC:
             def is_service_running(self):
                 return True
 
-            def start_detached_service(self):
+            def start_detached_service(self, **kwargs):
                 return True, None
 
         # Patch the send_ipc_request in the CLI module
@@ -79,7 +79,7 @@ class TestDownloadIPC:
             def is_service_running(self):
                 return False
 
-            def start_detached_service(self):
+            def start_detached_service(self, **kwargs):
                 return False, "Could not start service"
 
         monkeypatch.setattr(lifecycle_module, "ServiceLifecycle", lambda: MockLifecycle())
@@ -1234,7 +1234,7 @@ class TestDownloadWatch:
             def is_service_running(self):
                 return self._running
 
-            def start_detached_service(self):
+            def start_detached_service(self, **kwargs):
                 self._running = True
                 return True, None
 

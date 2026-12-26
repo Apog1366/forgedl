@@ -1044,8 +1044,11 @@ their own (`api.start_service`). The launcher (`ServiceLifecycle.start_detached_
    same interpreter, detached (`start_new_session=True`), with no standard input, its
    standard output and error appended to `service.log` in the runtime folder;
 3. waits until the socket accepts a connection, up to the timeout (`service start`'s
-   `--timeout`, 10 s; 5 s for `download` and the app), and reports the service's own
-   error when it exits or does not answer in time (section 11.5).
+   `--timeout`; for `download` and the app, `START_TIMEOUT`, 10 s, the `--timeout`'s
+   default), and reports the service's own error when it exits or does not answer in
+   time (section 11.5). A service that does not answer in time is killed. On a busy
+   machine a start takes seconds (up to 4.8 s at a load of 16 to 19 on 20 CPUs), and
+   the 5 s that `download` and the app waited before killed some (#135).
 
 A service that exits with code 3 found another one holding the lock (section 6.1):
 commands, or the browser's helpers (one for each hand-over; section 8, "The browser

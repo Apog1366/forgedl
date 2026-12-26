@@ -52,6 +52,12 @@ _START_LOG_READ_LIMIT = 64 * 1024
 # one of those can take the lock.
 ALREADY_RUNNING_EXIT_CODE = 3
 
+# How long a start waits for the new service to answer before it kills it:
+# ``service start``'s default ``--timeout``, and the wait of the start that
+# ``download`` and the dashboard make when no service runs. On a busy machine a
+# start takes seconds (up to 4.8 s at a load of 16 to 19 on 20 CPUs, #135), so
+# this is about twice that.
+START_TIMEOUT = 10.0
 # How long a stop gives the running downloads to finish before the service
 # pauses the rest and exits: ``service stop``'s default ``--timeout``.
 SHUTDOWN_TIMEOUT = 5.0
@@ -655,7 +661,7 @@ class ServiceLifecycle:
 
     def start_detached_service(
         self,
-        socket_timeout: float = 5.0,
+        socket_timeout: float = START_TIMEOUT,
         log_level: str | None = None,
     ) -> tuple[bool, str | None]:
         """Start the service as a detached subprocess.
@@ -670,7 +676,8 @@ class ServiceLifecycle:
         ``socket_timeout``, for it to answer.
 
         Args:
-            socket_timeout: Max seconds to wait for socket readiness.
+            socket_timeout: Max seconds to wait for socket readiness
+                (:data:`START_TIMEOUT` when not given).
             log_level: The service's ``--log-level`` (``debug``, ``info``,
                 ``warning`` or ``error``); None for its default, ``info``.
 

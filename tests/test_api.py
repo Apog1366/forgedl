@@ -504,7 +504,10 @@ class TestTheService:
         assert api.ensure_service(running) is False and running.starts == []
         stopped = FakeLifecycle(running=False)
         assert api.ensure_service(stopped) is True
-        assert stopped.starts == [{}]
+        # It waits as long as service start does: on a busy machine a start
+        # took up to 4.8 s, and its old 5 s killed some (#135).
+        assert stopped.starts == [{"socket_timeout": api.START_TIMEOUT}]
+        assert api.START_TIMEOUT == 10.0
 
     def test_a_failed_start_says_why(self) -> None:
         lifecycle = FakeLifecycle(running=False, start=(False, "port in use"))
@@ -825,4 +828,4 @@ class TestTheAppUsesTheAPI:
         lifecycle = FakeLifecycle(running=False, start=(False, "no"))
         producer = ServiceProducer(AppState(), lifecycle, ScriptedClient())
         assert producer.ensure_service() is False
-        assert lifecycle.starts == [{}]
+        assert lifecycle.starts == [{"socket_timeout": api.START_TIMEOUT}]

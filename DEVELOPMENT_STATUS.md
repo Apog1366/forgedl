@@ -80,7 +80,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 ### The service
 
 - One background service per user, started by `download` and by the app when it is
-  not running, and by `service start`; it goes on after them.
+  not running, and by `service start`; it goes on after them. Each start waits up to
+  10 s for the new service to answer (`service start`: its `--timeout`), enough for a
+  busy machine (#135).
 - A runtime folder whose path is too long for a socket gets a short private one
   (#14). A start that fails says why (#14).
 - A rotated log in the state folder, at the level `--log-level` sets; no error is

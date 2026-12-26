@@ -297,6 +297,43 @@ class TestStartsTogether:
         assert time.monotonic() - began < 15.0
 
 
+class TestSlowStart:
+    """A start on a busy machine takes seconds (up to 4.8 s at a load of 16 to 19
+    on 20 CPUs), and the launcher waits for it (#135)."""
+
+    def test_a_download_waits_for_a_service_slower_than_5_seconds_to_start(
+        self, tmp_path: Path, stop_test_services: str
+    ) -> None:
+        # forgedl download URL with the service stopped. The service waits in its
+        # set-up for the database's lock, held here, so it answers only once the
+        # command's start has waited 5.5 s: the launcher killed it at 5 s.
+        server = FileServer({"/f.bin": b"forgedl" * 1000}).start()
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        setup = ServiceLifecycle(str(runtime))
+        assert setup.acquire_database_shared_lock()
+        try:
+            command = subprocess.Popen(
+                [sys.executable, "-m", "forgedl", "download", server.url("/f.bin")],
+                cwd=tmp_path,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            # The command has started its service, and its wait has begun.
+            assert wait_for(lambda: len(marked_services(stop_test_services)) == 1)
+            time.sleep(5.5)
+            setup.release_database_lock()
+            output, _ = command.communicate(timeout=60)
+        finally:
+            setup.release_database_lock()
+            server.stop()
+
+        assert command.returncode == 0, output.decode()
+        assert "Submitted" in output.decode(), output.decode()
+        downloads = api.ServiceAPI().list_downloads()
+        assert [Path(d.output_path).name for d in downloads] == ["f.bin"]
+
+
 class TestDashboardExitDoesNotStopService:
     """Tests that dashboard exit does not stop the background service."""
 

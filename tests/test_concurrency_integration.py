@@ -1,214 +1,280 @@
-"""Integration tests: concurrent downloads, pause isolation, resume.
+"""The limit on downloads at once, ``max_concurrent_files`` (#124).
 
-Uses a deterministic local HTTP server with delayed responses and
-server-side active-request instrumentation. Max concurrency is
-configured to FOUR and six independent downloads are submitted.
+Upstream's tests of its global download limit, adapted to this service: a
+download past the limit waits as it was recorded (pending, for one added),
+first come first served; a pause or a cancel stops it as it stops any pending
+download (#15); a raised limit starts it; a stop leaves it paused and never
+started (#69). The service, the downloader and the database are the real
+ones, and the files come from a local server whose ``/hold/`` requests wait
+for the test.
 """
 
 import asyncio
-import hashlib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
-from aiohttp import web
 
-from forgedl.models import DownloadStatus
-from forgedl.service.lifecycle import ServiceLifecycle
+from forgedl.database import DownloadDatabase
+from forgedl.downloader import DownloadManager
+from forgedl.models import DownloadConfig, DownloadStatus
 from forgedl.service.download_handler import DownloadService
+from forgedl.service.lifecycle import ServiceLifecycle
+from forgedl.service.slots import DownloadSlots
 
-DELAY = 0.4
-TOTAL = 2 * 1024 * 1024
-N = 6
+from .browser_server import FileServer
 
-PAYLOAD = bytes((i * 7 + 3) % 256 for i in range(TOTAL))
-PAYLOAD_SHA256 = hashlib.sha256(PAYLOAD).hexdigest()
+PAYLOAD = bytes(range(256)) * 40
+NAMES = ("a.bin", "b.bin", "c.bin")
 
 
-class ServerState:
-    def __init__(self):
-        self.active = 0
-        self.max_concurrent = 0
+async def _until(check, timeout: float = 10.0) -> None:
+    """Wait until ``check()`` is true, at most ``timeout`` seconds."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not check():
+        assert loop.time() < deadline, "timed out"
+        await asyncio.sleep(0.02)
+
+
+# -- the slots ----------------------------------------------------------------
+
+
+class TestDownloadSlots:
+    @staticmethod
+    def _holder(slots: DownloadSlots, entered: list[int], number: int):
+        """A task that takes a slot, notes it in ``entered``, and holds it until
+        its event is set."""
+        release = asyncio.Event()
+
+        async def hold() -> None:
+            async with slots:
+                entered.append(number)
+                await release.wait()
+
+        return asyncio.create_task(hold()), release
+
+    async def test_at_most_the_limit_run_first_come_first_served(self) -> None:
+        slots = DownloadSlots(lambda: 2)
+        entered: list[int] = []
+        holders = [self._holder(slots, entered, n) for n in range(4)]
+        await asyncio.sleep(0.01)
+        assert entered == [0, 1]
+
+        holders[1][1].set()
+        await _until(lambda: entered == [0, 1, 2])
+        holders[0][1].set()
+        await _until(lambda: entered == [0, 1, 2, 3])
+        assert slots.taken == 2
+
+        for _, release in holders:
+            release.set()
+        await asyncio.gather(*(task for task, _ in holders))
+        assert slots.taken == 0
+
+    async def test_a_task_cancelled_while_it_waits_takes_no_slot(self) -> None:
+        slots = DownloadSlots(lambda: 1)
+        entered: list[int] = []
+        first, release_first = self._holder(slots, entered, 0)
+        second, _ = self._holder(slots, entered, 1)
+        third, release_third = self._holder(slots, entered, 2)
+        await asyncio.sleep(0.01)
+
+        second.cancel()
+        await asyncio.sleep(0.01)
+        release_first.set()
+        await _until(lambda: entered == [0, 2])
+
+        assert second.cancelled()
+        assert slots.taken == 1
+        release_third.set()
+        await asyncio.gather(first, third)
+        assert slots.taken == 0
+
+    async def test_a_raised_limit_starts_those_that_wait(self) -> None:
+        limit = 1
+        slots = DownloadSlots(lambda: limit)
+        entered: list[int] = []
+        holders = [self._holder(slots, entered, n) for n in range(3)]
+        await asyncio.sleep(0.01)
+        assert entered == [0]
+
+        limit = 3
+        slots.wake()
+        await _until(lambda: entered == [0, 1, 2])
+
+        for _, release in holders:
+            release.set()
+        await asyncio.gather(*(task for task, _ in holders))
+
+    async def test_close_ends_every_wait_and_refuses_the_next(self) -> None:
+        slots = DownloadSlots(lambda: 1)
+        entered: list[int] = []
+        first, release_first = self._holder(slots, entered, 0)
+        second, _ = self._holder(slots, entered, 1)
+        await asyncio.sleep(0.01)
+
+        slots.close()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        with pytest.raises(asyncio.CancelledError):
+            async with slots:
+                pass
+
+        # The one that runs runs on, and gives its slot back.
+        release_first.set()
+        await first
+        assert entered == [0]
+        assert slots.taken == 0
+
+
+# -- the service ----------------------------------------------------------------
 
 
 @pytest.fixture
-async def delayed_server():
-    """Local HTTP server with a fixed delay per request."""
-    state = ServerState()
-
-    async def handle(request):
-        state.active += 1
-        state.max_concurrent = max(state.max_concurrent, state.active)
-        try:
-            await asyncio.sleep(DELAY)
-            rng = request.headers.get("Range")
-            if request.method == "HEAD":
-                return web.Response(
-                    status=200,
-                    headers={"Content-Length": str(TOTAL), "ETag": '"e"'}
-                )
-            if rng:
-                spec = rng.split("=", 1)[1].split("-", 1)
-                start = int(spec[0])
-                end = int(spec[1]) if spec[1] else TOTAL - 1
-                status = 206
-                headers = {
-                    "Content-Range": f"bytes {start}-{end}/{TOTAL}",
-                    "ETag": '"e"',
-                    "Content-Length": str(end - start + 1),
-                }
-                body = PAYLOAD[start:end + 1]
-            else:
-                status = 200
-                headers = {"ETag": '"e"', "Content-Length": str(TOTAL)}
-                body = PAYLOAD
-            return web.Response(status=status, headers=headers, body=body)
-        finally:
-            state.active -= 1
-
-    app = web.Application()
-    app.router.add_route("*", "/{p:.*}", handle)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = site._server.sockets[0].getsockname()[1]
-
-    yield f"http://127.0.0.1:{port}", state
-
-    await runner.cleanup()
+def files():
+    server = FileServer({f"/{name}": PAYLOAD for name in NAMES}).start()
+    yield server
+    server.stop()
 
 
 @pytest.fixture
-async def isolated_service(tmp_path):
-    runtime = tmp_path / "rt"
-    runtime.mkdir(parents=True, exist_ok=True)
-    lifecycle = ServiceLifecycle(str(runtime))
-    assert lifecycle.acquire_singleton_lock()
-    svc = DownloadService(lifecycle, runtime)
-    await svc.initialize()
-    try:
-        yield svc
-    finally:
-        try:
-            await svc.shutdown()
-        except Exception:
-            pass
-        lifecycle.release_singleton_lock()
+def make_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A service with the real downloader and database, ``limit`` downloads at
+    once, saving into ``tmp_path / "out"``."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "run").mkdir()
+    (tmp_path / "out").mkdir()
+    made: list[DownloadService] = []
+
+    def make(limit: int) -> DownloadService:
+        service = DownloadService(ServiceLifecycle(str(tmp_path / "run")))
+        service.database = DownloadDatabase(tmp_path / "forgedl.db")
+        service.database.connect()
+        service.config = DownloadConfig(retry_attempts=0, max_concurrent_files=limit)
+        service.download_manager = DownloadManager(
+            progress_callback=service._create_progress_callbacks(),
+            database=service.database,
+        )
+        service._configure_download_manager()
+        made.append(service)
+        return service
+
+    yield make
+    for service in made:
+        for task in service.download_tasks.values():
+            task.cancel()
+        service.database.close()
 
 
-def _status(svc, download_id):
-    d = svc.database.get_download(download_id)
-    return None if d is None else d.status.value
+def _add(service: DownloadService, files: FileServer, tmp_path: Path) -> list[int]:
+    """Add a download of each file, through ``/hold/``; their ids in order."""
+    return [
+        service.add_download(
+            {
+                "url": files.url(f"/hold/{name}"),
+                "output_path": str(tmp_path / "out" / name),
+            }
+        )["download_id"]
+        for name in NAMES
+    ]
 
 
-async def _wait_for(predicate, timeout=5.0):
-    async def _run():
-        deadline = asyncio.get_event_loop().time() + timeout
-        while asyncio.get_event_loop().time() < deadline:
-            if predicate():
-                return True
-            await asyncio.sleep(0.05)
-        return predicate()
-
-    return await _run()
+def _fetched(files: FileServer) -> set[str]:
+    """The files the server was asked for."""
+    return {Path(urlsplit(seen.path).path).name for seen in list(files.seen)}
 
 
-async def test_six_downloads_with_max_concurrency_four(delayed_server, isolated_service, tmp_path):
-    """Four downloads run simultaneously; the rest stay PENDING."""
-    url_base, server_state = delayed_server
-    svc = isolated_service
-    outdir = tmp_path / "out"
-    outdir.mkdir(parents=True, exist_ok=True)
+def _status(service: DownloadService, download_id: int) -> DownloadStatus:
+    return service.database.get_download(download_id).status
 
-    for i in range(N):
-        svc.add_download({
-            "url": f"{url_base}/f{i}.bin",
-            "output_path": outdir / f"f{i}.bin",
-        })
 
-    # Wait until four downloads are DOWNLOADING and two are still PENDING.
-    await _wait_for(lambda: (
-        sum(1 for i in range(1, N + 1) if _status(svc, i) == "downloading") >= 4
-        and sum(1 for i in range(1, N + 1) if _status(svc, i) == "pending") >= 2
-    ))
+async def _finish(service: DownloadService) -> None:
+    """Wait for every download task the service holds to end."""
+    while service.download_tasks:
+        await asyncio.wait_for(
+            asyncio.gather(*list(service.download_tasks.values())), 10
+        )
 
-    statuses = [_status(svc, i) for i in range(1, N + 1)]
-    assert statuses.count("downloading") == 4, statuses
-    assert statuses.count("pending") == 2, statuses
 
-    # Server-side instrumentation: four requests in flight at once.
-    assert server_state.max_concurrent == 4, server_state.max_concurrent
+async def test_a_download_past_the_limit_waits_pending_for_a_slot(
+    make_service, files: FileServer, tmp_path: Path
+) -> None:
+    service = make_service(limit=2)
+    a, b, c = _add(service, files, tmp_path)
 
-    # Pause the first downloading download.
-    target = next(i for i in range(1, N + 1) if _status(svc, i) == "downloading")
-    res = svc.pause_download({"download_id": target})
-    assert res == {"status": "paused"}, res
+    await _until(lambda: _fetched(files) == {"a.bin", "b.bin"})
+    await asyncio.sleep(0.2)
+    assert _fetched(files) == {"a.bin", "b.bin"}
+    assert _status(service, c) == DownloadStatus.PENDING
+    assert c in service.download_tasks
 
-    # The paused download is PAUSED; the other active downloads are
-    # unaffected (still DOWNLOADING) and none becomes PAUSED.
-    await asyncio.sleep(0.1)
-    for i in range(1, N + 1):
-        st = _status(svc, i)
-        if i == target:
-            assert st == "paused", (i, st)
-        elif st in ("downloading", "pending"):
-            assert st != "paused", (i, st)
+    files.release()
+    await _finish(service)
 
-    # Resume the paused download; it becomes eligible for scheduling.
-    res = svc.resume_download({"download_id": target})
-    assert res == {"status": "resumed"}, res
+    for download_id, name in zip((a, b, c), NAMES, strict=True):
+        record = service.database.get_download(download_id)
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "out" / name).read_bytes() == PAYLOAD
+    assert service.download_slots.taken == 0
 
-    # Let all downloads finish: every download reaches VERIFIED.
-    await _wait_for(
-        lambda: all(_status(svc, i) == "verified" for i in range(1, N + 1)),
-        timeout=15.0,
+
+async def test_a_waiting_download_paused_is_never_fetched_until_resumed(
+    make_service, files: FileServer, tmp_path: Path
+) -> None:
+    """A pause of a download that waits for a slot pauses it (#15): it leaves
+    the line, and a resume puts it back in."""
+    service = make_service(limit=1)
+    a, b, c = _add(service, files, tmp_path)
+    await _until(lambda: _fetched(files) == {"a.bin"})
+
+    assert service.pause_download({"download_id": b}) == {"status": "paused"}
+    assert service.cancel_download({"download_id": c}) == {"status": "cancelled"}
+    files.release()
+    await _finish(service)
+
+    assert _status(service, a) == DownloadStatus.COMPLETED
+    assert _status(service, b) == DownloadStatus.PAUSED
+    assert _status(service, c) == DownloadStatus.CANCELLED
+    assert _fetched(files) == {"a.bin"}
+    assert not (tmp_path / "out" / "b.bin").exists()
+
+    assert service.resume_download({"download_id": b}) == {"status": "resumed"}
+    await _finish(service)
+    assert _status(service, b) == DownloadStatus.COMPLETED
+    assert (tmp_path / "out" / "b.bin").read_bytes() == PAYLOAD
+
+
+async def test_a_raised_limit_starts_the_downloads_that_wait(
+    make_service, files: FileServer, tmp_path: Path
+) -> None:
+    service = make_service(limit=1)
+    _add(service, files, tmp_path)
+    await _until(lambda: _fetched(files) == {"a.bin"})
+
+    reply = service.set_config({"max_concurrent_files": 3})
+
+    assert reply["status"] == "updated"
+    await _until(lambda: _fetched(files) == set(NAMES))
+    files.release()
+    await _finish(service)
+
+
+async def test_a_stop_leaves_a_waiting_download_paused_and_never_started(
+    make_service, files: FileServer, tmp_path: Path
+) -> None:
+    """No download starts while a stop waits (#69): one that waits for a slot
+    is stopped at once and left paused, as the stop leaves those it stops."""
+    service = make_service(limit=1)
+    a, b, c = _add(service, files, tmp_path)
+    await _until(lambda: _fetched(files) == {"a.bin"})
+
+    stopping = asyncio.create_task(service.shutdown(timeout=10))
+    await _until(
+        lambda: _status(service, b) == _status(service, c) == DownloadStatus.PAUSED
     )
+    files.release()
+    await stopping
 
-    # Every output file matches the expected payload (SHA256).
-    for i in range(1, N + 1):
-        path = outdir / f"f{i-1}.bin"
-        assert path.exists(), path
-        data = path.read_bytes()
-        assert hashlib.sha256(data).hexdigest() == PAYLOAD_SHA256, i
-
-    # Chunk accounting: one chunk per download, completed.
-    for i in range(1, N + 1):
-        d = svc.database.get_download(i)
-        assert d.total_chunks == 1, (i, d.total_chunks)
-        assert d.completed_chunks == 1, (i, d.completed_chunks)
-
-    # No tasks remain tracked.
-    assert not svc.download_tasks
-
-
-async def test_pause_of_pending_download_is_noop(delayed_server, isolated_service, tmp_path):
-    """Pausing a download that is only waiting for a concurrency slot
-    must not request a pause or cancel its task."""
-    url_base, _ = delayed_server
-    svc = isolated_service
-    outdir = tmp_path / "out"
-    outdir.mkdir(parents=True, exist_ok=True)
-
-    for i in range(N):
-        svc.add_download({
-            "url": f"{url_base}/f{i}.bin",
-            "output_path": outdir / f"f{i}.bin",
-        })
-
-    # Wait until two downloads are DOWNLOADING (max concurrency four,
-    # so with six submissions the first four start immediately).
-    await _wait_for(lambda: (
-        sum(1 for i in range(1, N + 1) if _status(svc, i) == "downloading") >= 2
-    ))
-
-    # Cancel one PENDING download (it is only slot-waiting because
-    # capacity is already used by the four DOWNLOADING ones).
-    pending_ids = [i for i in range(1, N + 1) if _status(svc, i) == "pending"]
-    assert pending_ids, "expected pending downloads"
-
-    res = svc.pause_download({"download_id": pending_ids[0]})
-    assert res == {"status": "pending"}, res
-
-    d = svc.database.get_download(pending_ids[0])
-    assert d.status == DownloadStatus.PENDING
-    assert pending_ids[0] in svc.download_tasks
+    assert _status(service, a) == DownloadStatus.COMPLETED
+    assert _fetched(files) == {"a.bin"}

@@ -5,8 +5,11 @@ download operations, progress broadcasting, and state management.
 
 Configuration Semantics:
 - chunk_size, min_file_size, min_chunk_size: Apply immediately to new downloads
-- max_concurrent_files, max_concurrent_chunks_per_file: Apply to new downloads
-- max_http_requests, timeout: Apply immediately to new downloads
+- max_concurrent_files: The downloads that run at once (:mod:`.slots`); a raised
+  limit starts the downloads that wait at once
+- max_concurrent_chunks_per_file: Applies to new downloads
+- max_http_requests: The HTTP requests at once, applied at once
+- timeout: Applies immediately to new downloads
 - retry_attempts, retry_backoff_base, retry_backoff_max: Apply to new downloads
 - max_redirects: Apply immediately to new downloads
 - bandwidth_limit: Apply to new downloads, requires service restart to affect
@@ -61,6 +64,7 @@ from .events import (
     Stopping,
 )
 from .lifecycle import SHUTDOWN_TIMEOUT, ServiceLifecycle
+from .slots import DownloadSlots
 from .stream import EventStream
 from .telemetry import ChunkTelemetry, TelemetryCollector
 
@@ -169,6 +173,12 @@ class DownloadService:
 
         # Configuration
         self.config: DownloadConfig | None = None
+
+        # The limit on downloads at once, the config's max_concurrent_files:
+        # each download's task holds a slot while it runs (_run_download).
+        self.download_slots = DownloadSlots(
+            lambda: (self.config or DownloadConfig()).max_concurrent_files
+        )
 
         # Running flag: False once a stop began, while it waits for the running
         # downloads until ``stop_deadline``; no download starts then
@@ -700,15 +710,18 @@ class DownloadService:
         config: DownloadConfig,
         owns_partial_file: bool = False,
     ) -> None:
-        """Download ``download`` in its task, and record how the task ended:
-        stopped (:meth:`_record_stopped`) or failed."""
+        """Download ``download`` in its task, once a slot is free
+        (:attr:`download_slots`), and record how the task ended: stopped
+        (:meth:`_record_stopped`) or failed. A task stopped while it waits for
+        a slot is recorded as one stopped while it runs."""
         try:
-            await self.download_manager.download(
-                download,
-                config,
-                self._sites.get(download.id),
-                owns_partial_file=owns_partial_file,
-            )
+            async with self.download_slots:
+                await self.download_manager.download(
+                    download,
+                    config,
+                    self._sites.get(download.id),
+                    owns_partial_file=owns_partial_file,
+                )
         except asyncio.CancelledError:
             if self.database and self._holds_current_task(download.id):
                 self._record_stopped(download)
@@ -1104,6 +1117,8 @@ class DownloadService:
 
         self._apply_progress_interval(new_config)
         self.config = new_config
+        # A raised max_concurrent_files starts the downloads that wait.
+        self.download_slots.wake()
 
         return {"status": "updated", "config": self._config_to_dict(new_config)}
 
@@ -1226,6 +1241,9 @@ class DownloadService:
 
         self.stop_deadline = deadline
         self.running = False
+        # No download starts while the stop waits: those that wait for a slot
+        # are stopped now, and left paused as the others the stop ends.
+        self.download_slots.close()
         # The app's header says STOPPING, as service status does, while the
         # service refuses to start a download.
         self.stream.publish(EventType.STOPPING, Stopping())

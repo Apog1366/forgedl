@@ -784,8 +784,12 @@ after its last bytes (#90). Its percentage column (`cli.WatchPercentageColumn`)
 shows 100% for a total of 0, as Rich's full bar does there, where Rich's own gives 0%,
 so a completed download of 0 bytes ends at 100% (#90). A download's bar ends
 when it completes, fails, is cancelled or is removed: a failed or removed one as
-`FAILED` and the reason, in red, and a cancelled one as `CANCELLED`, in the grey of a
-cancelled download, since a cancel is no failure. The watch ends when every one has,
+`FAILED` and the whole reason, in red, and a cancelled one as `CANCELLED`, in the grey
+of a cancelled download, since a cancel is no failure. Its description column
+(`cli.WatchDescriptionColumn`) keeps a file name whole on its line, as Rich's own
+does, until a download fails; from then on it wraps, and folds a word wider than the
+column, so a long reason goes on under its start instead of pushing every row's bar,
+size and speed off the terminal (#134). The watch ends when every one has,
 when the service closes the connection, or on Ctrl+C, and exits 0. It subscribes again
 after a gap. When the connection closes it names the downloads the stream last showed
 paused, as a stop leaves those it stops, and says that `forgedl resume` continues

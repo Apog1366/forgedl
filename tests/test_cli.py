@@ -1453,6 +1453,93 @@ class TestWatchProgressHandler:
         task = handler.progress.tasks[handler.download_tasks[2]]
         assert "Connection failed" in task.description
 
+    REFUSED = (
+        "Download failed after 1 attempt: Cannot connect to host 127.0.0.1:9: "
+        "Connection refused"
+    )
+
+    def _fail_second(self, reason: str):
+        """A watch of downloads 1 (25% of 1 MB) and 2, where 2 fails with
+        ``reason``."""
+        from pathlib import Path
+
+        from forgedl.cli import WatchProgressHandler
+        from forgedl.service.events import (
+            DownloadChanged,
+            DownloadState,
+            EventType,
+            Progress,
+        )
+
+        handler = WatchProgressHandler(Console(quiet=True), Path("/tmp/test.socket"))
+        failed = DownloadState(2, "http://127.0.0.1:9/b", "/d/b.bin", "failed",
+                               error=reason)
+        for message in self._stream(
+            (EventType.PROGRESS,
+             Progress(1, 250_000, 1_000_000, 25.0, 0.0, "downloading")),
+            (EventType.ERROR, DownloadChanged(failed)),
+        ):
+            handler.handle_message(message, None)
+        return handler
+
+    def test_watch_handler_shows_a_failures_whole_reason(self) -> None:
+        """#134: the bar of a download that failed ended with the first 30
+        characters of its reason, ``Download failed after 1 attemp``, and
+        never showed its cause. It ends with the whole reason."""
+        handler = self._fail_second(self.REFUSED)
+
+        description = handler.progress.columns[0]
+        task = handler.progress.tasks[handler.download_tasks[2]]
+        assert description.render(task).plain == f"ID 2: FAILED: {self.REFUSED}"
+
+    def test_a_failures_reason_wraps_and_leaves_every_bar(self) -> None:
+        """#134: on a terminal of 80 columns the whole reason goes on under its
+        start, and the other download's bar still shows its size and
+        percentage."""
+        handler = self._fail_second(self.REFUSED)
+
+        console = Console(width=80, color_system=None, record=True)
+        console.print(handler.progress.get_renderable())
+        lines = console.export_text().splitlines()
+
+        running = next(line for line in lines if line.startswith("ID 1: a.bin"))
+        assert "0.2/1.0 MB" in running and running.rstrip().endswith("25%")
+        start = next(i for i, line in enumerate(lines) if line.startswith("ID 2: "))
+        # The bars' column starts where download 1's bar does: before it is
+        # the reason's start; the lines under it hold the rest of the reason
+        # alone.
+        bars = running.index("━")
+        shown = [lines[start][:bars], *lines[start + 1:]]
+        assert " ".join(" ".join(shown).split()) == f"ID 2: FAILED: {self.REFUSED}"
+        assert all(len(line) <= 80 for line in lines)
+
+    def test_a_long_file_name_stays_on_one_line_until_a_failure(self) -> None:
+        """A bar's file name is kept whole on its line, as before #134; only
+        once a download has failed does the column wrap."""
+        from pathlib import Path
+
+        from forgedl.cli import WatchProgressHandler
+        from forgedl.service.events import (
+            DownloadState,
+            EventType,
+            Snapshot,
+            StreamEvent,
+        )
+
+        name = "a-rather-long-release-file-name-of-some-project-v1.2.3-x86_64.tar.gz"
+        running = DownloadState(1, "http://127.0.0.1:9/a", f"/d/{name}", "downloading",
+                                total_bytes=1_000_000, downloaded_bytes=250_000)
+        handler = WatchProgressHandler(Console(quiet=True), Path("/tmp/test.socket"))
+        handler.handle_message(
+            StreamEvent(EventType.SNAPSHOT, 1, Snapshot((running,))).to_wire(), None
+        )
+
+        console = Console(width=120, color_system=None, record=True)
+        console.print(handler.progress.get_renderable())
+        [line] = console.export_text().splitlines()
+        assert line.startswith(f"ID 1: {name} ")
+        assert line.rstrip().endswith("25%")
+
     def test_watch_handler_ends_a_cancelled_download_as_cancelled(self) -> None:
         """#77: ``cancelled`` ends the bar as cancelled, in the grey of a
         cancelled download, not as a red failure."""

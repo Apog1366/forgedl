@@ -25,7 +25,7 @@ from rich.progress import (
     TimeRemainingColumn,
     TransferSpeedColumn,
 )
-from rich.table import Table
+from rich.table import Column, Table
 from rich.text import Text
 
 from . import api, logs
@@ -324,6 +324,29 @@ class WatchPercentageColumn(TaskProgressColumn):
         return super().render(task)
 
 
+class WatchDescriptionColumn(TextColumn):
+    """A watched download's description: its ID and file name, or how it
+    ended.
+
+    It is kept whole on one line, as a file name is, until a watched
+    download fails. A failed one's description ends with its whole reason,
+    whose cause comes last (``Download failed after 1 attempt: Cannot connect
+    to host ...``), so from then on the column wraps: the reason goes on under
+    its start instead of pushing every row's bar, size and speed off the
+    terminal, and a word wider than the column, as a long file name, folds
+    onto the next line and is not cut.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("[progress.description]{task.description}")
+        self.wrap = False
+
+    def get_table_column(self) -> Column:
+        if not self.wrap:
+            return super().get_table_column()
+        return Column(no_wrap=False, overflow="fold")
+
+
 class WatchProgressHandler:
     """Handles live progress display for watched downloads.
 
@@ -352,8 +375,9 @@ class WatchProgressHandler:
 
         self.console = console
         self.socket_path = socket_path
+        self._description = WatchDescriptionColumn()
         self.progress = Progress(
-            TextColumn("[progress.description]{task.description}"),
+            self._description,
             BarColumn(),
             DownloadColumn(),
             ServiceSpeedColumn(),
@@ -523,8 +547,10 @@ class WatchProgressHandler:
         }
 
     def _finish_failed(self, download_id: int, reason: str) -> None:
-        """End a watched download's bar as failed."""
-        self._end(download_id, f"ID {download_id}: [red]FAILED: {_escape(reason[:30])}")
+        """End a watched download's bar as failed, with its whole reason
+        (:class:`WatchDescriptionColumn`)."""
+        self._description.wrap = True
+        self._end(download_id, f"ID {download_id}: [red]FAILED: {_escape(reason)}")
         self.error_downloads.add(download_id)
 
     def _finish_cancelled(self, download_id: int) -> None:

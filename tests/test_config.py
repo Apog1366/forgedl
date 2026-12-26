@@ -320,6 +320,13 @@ def test_a_progress_interval_outside_100_to_200_is_refused(wrong) -> None:
     )
 
 
+def config_records(caplog) -> list:
+    """What ``forgedl.config`` logged. The capture holds every logger's records,
+    and a pending asyncio task an earlier test left can be destroyed while this
+    test runs, adding its own error."""
+    return [record for record in caplog.records if record.name == "forgedl.config"]
+
+
 @pytest.mark.parametrize("value", ["50", "250", '"fast"'])
 def test_a_config_file_with_a_wrong_progress_interval_is_refused_with_a_message(
     value: str, tmp_path: Path, monkeypatch, caplog
@@ -335,7 +342,7 @@ def test_a_config_file_with_a_wrong_progress_interval_is_refused_with_a_message(
 
     with caplog.at_level("ERROR", logger="forgedl.config"):
         assert manager.load_config() == DownloadConfig()
-    [record] = caplog.records
+    [record] = config_records(caplog)
     assert record.levelname == "ERROR"
     message = record.getMessage()
     assert message.startswith(
@@ -359,7 +366,7 @@ def test_a_config_file_with_a_number_that_is_not_finite_is_refused_with_a_messag
 
     with caplog.at_level("ERROR", logger="forgedl.config"):
         assert manager.load_config() == DownloadConfig()
-    [record] = caplog.records
+    [record] = config_records(caplog)
     assert record.levelname == "ERROR"
     assert record.getMessage() == (
         f"Error loading config {manager.config_file}: {key} must be a finite "

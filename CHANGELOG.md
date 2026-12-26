@@ -65,6 +65,10 @@ is made.
   (a download without `-o` saves in the command's folder, #37); and
   `DECISIONS.md`, `KNOWN_ISSUES.md` and `HOME_INVESTIGATION/`, about a design neither
   tree has now.
+- `test_controlled_http_server_range_request`, merged from upstream into
+  `tests/test_persistent_resume.py`: it served a byte range with aiohttp and fetched
+  it with aiohttp's client, calling no ForgeDL code. The resume tests in that file
+  check the byte ranges ForgeDL itself asks for (#139).
 
 ### Fixed
 
@@ -556,5 +560,9 @@ is made.
   (`max_concurrent_files`) among them, so none starts after it. It paused only the
   downloading ones: with nine downloads and the limit at 4 it reported `Paused: 4`,
   and the ones that waited started as the paused ones freed their places (#143).
+- The tests that a config file's wrong value is refused with a message read only
+  what `forgedl.config` logged. They read every logger's records, so a pending
+  asyncio task left by an earlier test and destroyed while one of them ran added its
+  own error and failed it, on the lowest dependency versions on CI (#139).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

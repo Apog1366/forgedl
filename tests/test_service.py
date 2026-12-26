@@ -1589,6 +1589,89 @@ class TestAddDownloadWithoutDestination:
         assert (folder / "big.bin").read_bytes() == self.PAYLOAD
 
 
+def _in_process_service(tmp_path: Path, **config):
+    """A service with the real downloader and database, not started: its
+    config is ``DownloadConfig(retry_attempts=0, **config)``."""
+    from forgedl.database import DownloadDatabase
+    from forgedl.downloader import DownloadManager
+    from forgedl.models import DownloadConfig
+    from forgedl.service.download_handler import DownloadService
+
+    service = DownloadService(ServiceLifecycle(str(tmp_path / "run")))
+    service.database = DownloadDatabase(tmp_path / "forgedl.db")
+    service.database.connect()
+    service.config = DownloadConfig(retry_attempts=0, **config)
+    service.download_manager = DownloadManager(
+        progress_callback=service._create_progress_callbacks(),
+        database=service.database,
+    )
+    service._configure_download_manager()
+    return service
+
+
+class TestSetConfigChangesTheRequestLimit:
+    """A SET_CONFIG that changes ``max_http_requests`` in a running service
+    succeeds, and the downloads after it run under the new limit (#124, from
+    upstream). It failed with an internal error (500), calling a
+    ``DownloadManager.set_http_limit`` that did not exist; and had it changed
+    the setting, each later download would have failed, its limit no longer
+    the one the manager's semaphore was made with."""
+
+    PAYLOAD = bytes(range(256)) * 40
+
+    async def test_it_is_applied_and_the_next_download_completes(
+        self, tmp_path: Path
+    ) -> None:
+        import asyncio
+
+        from forgedl.models import DownloadStatus
+
+        from .browser_server import FileServer
+
+        files = FileServer(
+            {"/one.bin": self.PAYLOAD, "/two.bin": self.PAYLOAD}
+        ).start()
+        service = _in_process_service(tmp_path, max_http_requests=8)
+        try:
+            first = service.add_download(
+                {"url": files.url("/one.bin"), "output_path": str(tmp_path / "one.bin")}
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+
+            reply = service.set_config({"max_http_requests": 2})
+
+            second = service.add_download(
+                {"url": files.url("/two.bin"), "output_path": str(tmp_path / "two.bin")}
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+            records = [
+                service.database.get_download(reply_["download_id"])
+                for reply_ in (first, second)
+            ]
+        finally:
+            files.stop()
+            service.database.close()
+
+        assert reply["status"] == "updated"
+        assert reply["config"]["max_http_requests"] == 2
+        assert service.download_manager._http_semaphore_limit == 2
+        for record in records:
+            assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "two.bin").read_bytes() == self.PAYLOAD
+
+    def test_a_limit_that_is_not_positive_is_refused(self) -> None:
+        from forgedl.downloader import DownloadManager
+
+        manager = DownloadManager()
+        for limit in (0, -1, None):
+            with pytest.raises(ValueError, match="must be positive"):
+                manager.set_http_limit(limit)
+
+
 class TestRestartDatabasePreservation:
     """End-to-end tests proving a service restart preserves existing records.
 

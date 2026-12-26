@@ -184,7 +184,8 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - Its `download URL`, a pasted URL and `download -i FILE`, without `-o`, save under
   the URLs' file names (#53), in the folder the app runs in (#37).
 - The path of a file of URLs, typed alone or given to `download`, adds a download of
-  each URL in it, as `download -i FILE` does (#124).
+  each URL in it, as `download -i FILE` does (#124). A URL of another scheme, or with
+  no scheme, is not read as a path: the service's refusal is shown (#141).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a

@@ -927,8 +927,13 @@ loop, prompt_toolkit's, and starts no thread beside it:
 - `CommandInterface` (`command_interface.py`) holds the prompt's text, its history (100
   commands) and its completion, and parses a command; a bare `http://` or `https://`
   URL is a `download`, and so is the path of a file of URLs typed alone
-  (`is_file_input`: text that names a file, holds a slash or ends in `.txt`), which
-  `download` reads as `-i` reads it, as it reads such a path given as its argument.
+  (`is_file_input`: text that names a file, or is written as a path: it starts with
+  `/`, `./`, `../` or `~`, holds a backslash, ends in `.txt`, or holds a slash after
+  a folder that is there), which `download` reads as `-i` reads it, as it reads such
+  a path given as its argument. A URL is never a path: one of another scheme
+  (`ftp://`), typed alone or given to `download`, and one with no scheme
+  (`example.com/file.bin`) given to `download` go to the service, which refuses all
+  but HTTP and HTTPS and says so (#141).
   Up and Down put a command from the history in the prompt with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen

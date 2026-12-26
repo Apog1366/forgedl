@@ -564,5 +564,13 @@ is made.
   what `forgedl.config` logged. They read every logger's records, so a pending
   asyncio task left by an earlier test and destroyed while one of them ran added its
   own error and failed it, on the lowest dependency versions on CI (#139).
+- The interactive app sends a URL of another scheme, typed alone or given to
+  `download`, and one with no scheme given to `download`, to the service, which says
+  `Invalid URL: only HTTP and HTTPS URLs are supported`. It read them as the path of
+  a file of URLs: `download ftp://host/file.bin` said `Error reading URL file: Cannot
+  read input file 'ftp:/host/file.bin': [Errno 2] No such file or directory`. Text
+  with no scheme is a path when it names a file, starts with `/`, `./`, `../` or
+  `~`, holds a backslash, ends in `.txt`, or holds a slash after a folder that is
+  there (#141).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

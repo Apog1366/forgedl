@@ -26,6 +26,15 @@ is made.
   a right-click "Download with ForgeDL", a switch for the browser's own downloads, a
   popup with Pause and Resume, the site's login passed after a one-time yes and kept
   in memory only, and each release signed for Firefox by CI (#22).
+- Upstream's `master` is merged into this fork, as of c7dcf04 (25 Dec 2026); where
+  upstream's changes conflict with this fork's work, this fork's is kept (#124). From
+  upstream:
+  - At most `max_concurrent_files` downloads run at once; the others wait their turn,
+    pending. A pause or a cancel takes one out of the line, a raised limit starts
+    those that wait, and a stop leaves them paused, never started.
+  - The interactive app downloads the URLs of a file whose path is typed alone or
+    given to `download`, as `download -i` does.
+  - `CONTRIBUTING.md`, and upstream's description of the package.
 
 ### Changed
 
@@ -47,6 +56,15 @@ is made.
 ### Removed
 
 - The legacy dashboard; one IPC client is left, in `forgedl.service` (#3).
+- Of upstream's `master`, these are not merged, as they conflict with this fork's
+  work (#124): its web interface (`frontend/`, `src/forgedl/web/`), built on the
+  event broadcast the typed stream replaced and serving an unauthenticated port; the
+  legacy dashboard, again, and its speed fixes; its speed and progress pipeline, its
+  pause and task bookkeeping, its threaded verify and database lock, and its
+  verification of every download as it completes; its `default_download_directory`
+  (a download without `-o` saves in the command's folder, #37); and
+  `DECISIONS.md`, `KNOWN_ISSUES.md` and `HOME_INVESTIGATION/`, about a design neither
+  tree has now.
 
 ### Fixed
 
@@ -493,6 +511,11 @@ is made.
   `forgedl.browser.RELEASES_URL` (#123).
 - The wheel and the sdist ship the licence text they declare: upstream's `LICENSE`
   and `NOTICE`, listed in `license-files` (#124).
+- From upstream's `master` (#124): a `SET_CONFIG` in a running service no longer
+  fails with an internal error, and applies a new `max_http_requests` at once; the
+  service refuses an `ADD_DOWNLOAD` of a URL that is not HTTP or HTTPS, for every
+  client, and records nothing; and its process exits even when an asynchronous
+  generator does not close.
 - A server certificate that fails verification (self-signed, expired, another host's,
   signed by an unknown CA) fails the download at its first attempt, as
   `Download failed after 1 attempt: ... CERTIFICATE_VERIFY_FAILED ...`, instead of

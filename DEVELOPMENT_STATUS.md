@@ -107,6 +107,14 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
   follows leaves no download counted as active (#69).
 - `pause --all` pauses every running download as `pause` pauses one, and counts each
   under Paused; `resume --all` resumes them (#45).
+- At most `max_concurrent_files` downloads run at once (4 by default); the others
+  wait, pending, in the order they came. A pause or a cancel takes one out of the
+  line, a `SET_CONFIG` that raises the limit starts those that wait, and a stop
+  leaves them paused, never started (#124).
+- `SET_CONFIG` in a running service applies a new `max_http_requests` at once; it
+  failed with an internal error (#124). No command sends it yet.
+- `download` of a URL that is not HTTP or HTTPS is refused by the service too, for
+  every client, and nothing is recorded (#124).
 
 ### The event stream
 
@@ -169,6 +177,8 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - It shows when the service is gone and reconnects by itself.
 - Its `download URL`, a pasted URL and `download -i FILE`, without `-o`, save under
   the URLs' file names (#53), in the folder the app runs in (#37).
+- The path of a file of URLs, typed alone or given to `download`, adds a download of
+  each URL in it, as `download -i FILE` does (#124).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a
@@ -239,6 +249,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - `uv.lock` is committed (#1); Dependabot proposes updates weekly (#18).
 - The version has one source, `pyproject.toml`; a changelog and a release guide
   (#18).
+- `main` holds upstream's `master` as of c7dcf04 (25 Dec 2026), merged with this
+  fork's work kept wherever the two conflict; the CHANGELOG's "Upstream merge" says
+  what was kept, adapted and left out (#124).
 
 ## What is known to be broken
 
@@ -250,12 +263,9 @@ None.
 
 These have no issue yet:
 
-- In a running service, `SET_CONFIG` saves the new settings, then fails with an
-  internal error (500): it calls `DownloadManager.set_http_limit`, which no longer
-  exists. A new `progress_interval_ms` is then not applied until a restart. No command
-  sends `SET_CONFIG`.
-- `max_concurrent_files` is not applied: the service starts every download it is
-  given at once.
+- `pause --all` pauses only the downloading downloads (#15), so the pending ones that
+  wait for their turn (`max_concurrent_files`, #124) start as the paused ones free
+  their places: with more downloads than the limit, downloads still run after it.
 - `bandwidth_limit` limits only a download in one stream; a download in chunks is not
   limited. `min_file_size` and `max_redirects` are not used.
 - The app's `flush` counts only the completed records, where `forgedl flush` deletes
@@ -263,6 +273,6 @@ These have no issue yet:
 
 ## Not built yet
 
-- What [ARCHITECTURE.md](ARCHITECTURE.md#14-planned) lists under Planned: a limit on
-  downloads at once, the settings not yet used, changing the settings while the
-  service runs, checksums per chunk, and drawing the chunks in the app.
+- What [ARCHITECTURE.md](ARCHITECTURE.md#14-planned) lists under Planned: the settings
+  not yet used, a command that changes the settings while the service runs, checksums
+  per chunk, and drawing the chunks in the app.

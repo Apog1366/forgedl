@@ -9,6 +9,8 @@ that runs the downloads and a live terminal app to watch and manage them.
   command or the app that started them has ended
 - A file whose server takes byte ranges downloads in chunks, four at a time; any
   other file in one stream
+- Four downloads at once by default (`max_concurrent_files`); the others wait their
+  turn, in the order they came
 - Pause, resume, cancel and retry; a resumed download keeps the bytes it has when the
   server's file has not changed (by its ETag or Last-Modified)
 - Retries with a growing wait between them
@@ -71,7 +73,8 @@ list                  List the downloads
 info ID               Show one download in detail
 download URL          Add a download (a bare URL pasted at the prompt does the same)
 download -o PATH URL  Add a download saved to PATH, or in PATH when it is a folder
-download -i FILE      Add a download for each URL in a text file
+download -i FILE      Add a download for each URL in a text file (its path typed alone,
+                      or as download's argument, does the same)
 pause ID              Pause a download
 resume ID             Resume a paused download
 cancel ID             Cancel a download
@@ -238,6 +241,7 @@ starts.
 
 ```toml
 # ~/.config/forgedl/config.toml
+max_concurrent_files = 4             # Downloads at once; the others wait their turn
 max_concurrent_chunks_per_file = 4   # Chunks of one file downloaded at once
 chunk_size = 4194304                 # The size of each chunk, in bytes (4 MiB)
 max_http_requests = 8                # HTTP requests at once, all downloads together
@@ -249,6 +253,7 @@ download_dir = "~/Downloads"         # output-dir: where the browser extension s
 
 | Key | Default | What it does |
 |-----|---------|--------------|
+| `max_concurrent_files` | 4 | How many downloads run at once. The others wait, pending, in the order they came, and each starts as a running one ends; a pause or a cancel takes one out of the line. |
 | `max_concurrent_chunks_per_file` | 4 | How many chunks of one file download at once. With 1, every file downloads in one stream. |
 | `chunk_size` | 4194304 (4 MiB) | The size of each chunk. |
 | `min_chunk_size` | 1048576 (1 MiB) | The least `chunk_size` may be. |
@@ -259,7 +264,6 @@ download_dir = "~/Downloads"         # output-dir: where the browser extension s
 | `retry_backoff_max` | 30.0 | The longest wait between retries, in seconds. |
 | `bandwidth_limit` | none | Bytes a second, for a download that runs in one stream; a download in chunks is not limited. Leave it out for no limit. |
 | `progress_interval_ms` | 100 | Milliseconds between two progress updates of a running download, sent to the app and `download --watch`: 100 (10 a second) to 200 (5 a second). |
-| `max_concurrent_files` | 4 | Not applied yet: the service starts every download it is given at once. |
 | `min_file_size` | 1048576 | Not used yet. |
 | `max_redirects` | 5 | Not used yet: a redirect is followed up to aiohttp's own limit, 10. |
 | `download_dir` | none | ForgeDL's folder (its `output-dir` setting), where the browser extension saves. |
@@ -285,7 +289,8 @@ it when it is not running; `forgedl service start` starts it on its own. It goes
 when they end, until `forgedl service stop`.
 
 `forgedl service stop` lets running downloads finish for its `--timeout` (5 seconds
-by default), then pauses the rest. A download that was running when the service
+by default), then pauses the rest; a download that waits for its turn
+(`max_concurrent_files`) is paused at once. A download that was running when the service
 stopped, by a stop or otherwise, is paused by its next start at the latest;
 `forgedl resume` goes on with it.
 
@@ -409,6 +414,7 @@ Unreleased. While the version is 0.x, a minor release may break things.
 - [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md): what works, what is known to be broken
 - [CHANGELOG.md](CHANGELOG.md): what changed
 - [RELEASING.md](RELEASING.md): how a release is made
+- [CONTRIBUTING.md](CONTRIBUTING.md): how contributions are taken, and their licence
 
 ## License
 

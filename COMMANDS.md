@@ -114,6 +114,9 @@ forgedl download https://example.com/file.zip --watch
   it would get without `--output`: `-o ~/Downloads` saves `~/Downloads/file.zip`, and
   the `Submitted` line, `list` and `info` name that file. A file of that name already
   in the folder is treated as above (#54).
+- At most `max_concurrent_files` downloads run at once (4 by default, `config.toml`).
+  One added past it is `pending` until a running one ends, in the order they came;
+  `pause` and `cancel` take it out of the line (#124).
 
 With `--watch` (`-w`), Ctrl+C stops watching and the downloads go on in the
 background. If the service closes the connection, the watch stops and says so; when a
@@ -270,7 +273,9 @@ Pause a download that is pending or downloading. Its chunk files are kept, and
 `resume` goes on from them.
 
 - `-a`, `--all`: pause every download that is downloading, as `pause` pauses one: its
-  transfer stops and it is counted under Paused. It leaves a pending one to start.
+  transfer stops and it is counted under Paused. It leaves a pending one to start,
+  among them those that wait for their turn (`max_concurrent_files`): they start as
+  the paused ones free their places. `pause ID` pauses one that waits.
 - `-y`, `--yes`: with `--all`, act without asking (see [the `--all` forms](#the---all-forms)).
 
 ### `forgedl resume`
@@ -521,7 +526,8 @@ Ask the service to stop, and wait for it to go.
   service's wait, never lengthen it: `forgedl service stop -t 0` stops a service
   that a `service stop -t 30` still waits on at once.
 
-While the service waits it starts no download: `download`, `resume`, `retry` and
+A download that waits for its turn (`max_concurrent_files`) is paused at once, never
+started. While the service waits it starts no download: `download`, `resume`, `retry` and
 their `--all` forms are refused with `The service is stopping and starts no download;
 try again once it has stopped`. `pause` and `cancel` still work.
 

@@ -68,6 +68,7 @@ src/forgedl/
 │   ├── events.py           The event stream's typed events, encoder and decoder
 │   ├── stream.py           EventStream: the service's side of the stream
 │   ├── coalescer.py        ProgressCoalescer: one progress update per download per interval
+│   ├── slots.py            DownloadSlots: at most max_concurrent_files downloads at once
 │   ├── telemetry.py        TelemetryCollector: the running downloads' live numbers
 │   ├── client.py           IPCClient: the synchronous client (threads)
 │   └── async_client.py     AsyncIPCClient: the asyncio client
@@ -132,8 +133,8 @@ cancelled ones. `verify` and `verify --all` keep their own rule (section 6.4).
 
 `DownloadConfig` holds the settings of `config.toml`, with their defaults, and checks
 them (`validate`). [README.md](README.md#configuration) lists them and what each does.
-Of them, `max_concurrent_files`, `min_file_size` and `max_redirects` are read and
-checked but not applied (section 14).
+Of them, `min_file_size` and `max_redirects` are read and checked but not applied
+(section 14).
 
 ## 5. The downloader (`downloader.py`)
 
@@ -307,7 +308,7 @@ given; the service's callbacks feed its telemetry and event stream (section 7).
 - A download's end is reported once: `on_download_complete` or `on_download_error`.
 
 `download_many` downloads several files at once, at most `max_concurrent_files`; the
-service does not use it.
+service does not use it, and holds the limit itself (section 6.2).
 
 ## 6. The service (`src/forgedl/service/`)
 
@@ -374,7 +375,7 @@ lower-cased, names the `ServiceHandler` method that answers it, which hands it t
 | `GET_HISTORY` | The records of some states (by default completed, failed, cancelled) | `flush` without `--all` |
 | `DELETE_HISTORY` | Delete records by id, and their chunk files (section 10.2); a running or queued download among them is cancelled first, and the records go once its task has ended (section 6.3); publishes `removed` | `flush` |
 | `GET_PROGRESS` | One download's numbers from its record | nothing |
-| `GET_CONFIG`, `SET_CONFIG` | Read the settings; check and save new ones, and apply `progress_interval_ms` at once. In a running service `SET_CONFIG` fails after saving, before it applies anything (see [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)) | nothing |
+| `GET_CONFIG`, `SET_CONFIG` | Read the settings; check and save new ones, and apply at once `progress_interval_ms`, `max_http_requests` (`DownloadManager.set_http_limit`: the requests after it wait under the new limit) and a raised `max_concurrent_files` (section 6.3) | nothing |
 | `SHUTDOWN` | Stop the service (section 6.1); `timeout`, seconds (0 or more), bounds its wait for running downloads | `service stop`, `service restart` |
 | `SUBSCRIBE` | Subscribe the connection to the event stream (section 7) | the app, `download --watch` |
 
@@ -391,11 +392,23 @@ the other connections are served meanwhile.
 
 ### 6.3 The downloads' tasks
 
-`ADD_DOWNLOAD` records the download as pending, gives it the next id (one more than
-the highest), and starts it at once as an asyncio task of the service's loop
-(`download_tasks`); it publishes `added` and replies with the id and the destination
-it recorded (`output_path`). Every download it is given runs at once: no limit applies
-to how many (section 14). A destination that names a folder that exists is recorded
+`ADD_DOWNLOAD` refuses a URL that is not HTTP or HTTPS (400, nothing recorded), as
+the CLI does before it sends one. It records the download as pending, gives it the
+next id (one more than the highest), and starts it at once as an asyncio task of the
+service's loop (`download_tasks`); it publishes `added` and replies with the id and the
+destination it recorded (`output_path`).
+
+At most `max_concurrent_files` downloads run at once (`slots.DownloadSlots`). Each
+task takes a slot before it fetches a byte and holds it until its download ends; with
+every slot taken it waits, recorded as it was given (pending for an added or retried
+download), and the first to wait is the first to run. A pause, a cancel or a delete
+of a download that waits stops its task as any other's, so it leaves the line and
+takes no slot. A `SET_CONFIG` that raises the limit starts the downloads that wait at
+once; one that lowers it stops none. A stop ends every wait at once (no download
+starts while it waits, section 6.1), and the downloads that waited are left paused,
+as the stop leaves those it stops.
+
+A destination that names a folder that exists is recorded
 as the URL's file name in that folder, so `-o ~/Downloads` saves in it (#54), and a
 request with no destination as the URL's file name; it was recorded as `.`, the
 service's folder, and failed at once (#53). That name is never itself read as a
@@ -895,7 +908,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   stream task; its publish and subscribe drive the redraw.
 - `CommandInterface` (`command_interface.py`) holds the prompt's text, its history (100
   commands) and its completion, and parses a command; a bare `http://` or `https://`
-  URL is a `download`. Up and Down put a command from the history in the prompt with
+  URL is a `download`, and so is the path of a file of URLs typed alone
+  (`is_file_input`: text that names a file, holds a slash or ends in `.txt`), which
+  `download` reads as `-i` reads it, as it reads such a path given as its argument.
+  Up and Down put a command from the history in the prompt with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
   prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C), and its one
@@ -1205,15 +1221,11 @@ push to `main` ([README.md](README.md#continuous-integration)).
 
 Not built yet, though the code or the configuration has a place for it:
 
-- **A limit on downloads at once.** `max_concurrent_files` is read but the service
-  starts every download at once; only `DownloadManager.download_many`, which the
-  service does not use, applies it.
 - **The remaining settings.** `min_file_size` (no chunking below a size) and
   `max_redirects` are read and checked, not used; `bandwidth_limit` applies only to a
   download in one stream.
-- **Changing the settings while the service runs.** `SET_CONFIG` checks and saves new
-  settings, but no command sends it, and the HTTP request limit can change only with a
-  restart.
+- **Changing the settings while the service runs.** `SET_CONFIG` checks, saves and
+  applies new settings (section 6.2), but no command sends it.
 - **Checksums per chunk.** `Chunk.checksum` and the chunk states `verifying` and
   `verified` have no code behind them yet: a chunk is checked by its length only, and
   the file by its total length. Nothing is `fsync`ed before assembly.

@@ -259,10 +259,10 @@ class TestTerminalWidth:
     80-column terminal cut a running download's speed, and a 60-column one the
     percentage and half the bar of every row.
 
-    The screen is drawn as the app draws it: Rich lays the text out at its
-    console's width, and the app's window, ``columns`` cells wide, cuts a
-    longer line. The console is as wide as the terminal, or wider, as when the
-    terminal was narrowed after the app started."""
+    The screen is drawn as the app draws it, in a window ``columns`` cells
+    wide: Rich lays the text out at the window's width, whatever its console's
+    (#141). The console is as wide as the window, or wider, as with a
+    ``COLUMNS`` wider than the terminal."""
 
     COMPLETED = _completed("a.bin")
     RUNNING = _view(

@@ -38,13 +38,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from prompt_toolkit.application import Application
+from prompt_toolkit.formatted_text import StyleAndTextTuples, split_lines
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout.containers import (
     DynamicContainer,
     HSplit,
     Window,
 )
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.controls import BufferControl, UIContent, UIControl
 from prompt_toolkit.layout.layout import Layout
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console
@@ -114,19 +115,53 @@ def _styled(value: str, style: str) -> str:
 # ---------------------------------------------------------------------------
 # prompt_toolkit has no native Rich integration. We render Rich renderables to
 # segment lists via ``Console.render``, convert each segment to a
-# ``(style_str, text)`` fragment, and feed those to a
-# ``prompt_toolkit.layout.controls.FormattedTextControl`` inside a
-# ``Window``. The ``DynamicContainer`` recreates the window on every invalidate
-# so the rendered output always reflects the latest snapshot.
+# ``(style_str, text)`` fragment, and show those in a ``_RichTextControl``
+# inside a ``Window``. The ``DynamicContainer`` recreates the window on every
+# invalidate so the rendered output always reflects the latest snapshot.
 
 
-def _text_to_fragments(console: Console, content: Text) -> list[tuple[str, str]]:
-    """Convert a Rich ``Text`` to prompt_toolkit formatted-text fragments."""
+def _text_to_fragments(
+    console: Console, content: Text, width: int
+) -> list[tuple[str, str]]:
+    """Convert a Rich ``Text`` to prompt_toolkit formatted-text fragments,
+    its lines wrapped at ``width`` cells."""
     fragments: list[tuple[str, str]] = []
-    for segment in console.render(content):
+    for segment in console.render(content, console.options.update_width(width)):
         style_name = str(segment.style) if segment.style else ""
         fragments.append((style_name, segment.text))
     return fragments
+
+
+class _RichTextControl(UIControl):
+    """Shows a Rich ``Text``, its lines wrapped at its window's width (#141).
+
+    prompt_toolkit gives the control the window's width, and Rich lays the
+    text out at it, so a long line goes on the next one, a word too long for
+    a line, as a path or a SHA-256, broken where it reaches the edge. Laid
+    out at the console's own width (the ``COLUMNS`` variable, else the
+    terminal's), a line could be wider than the window, which cut it: at 80
+    columns with ``COLUMNS=200``, verify's SHA-256 lost its last 14 digits.
+    """
+
+    def __init__(self, console: Console, content: Text) -> None:
+        self._console = console
+        self._content = content
+        self._lines: dict[int, list[StyleAndTextTuples]] = {}
+
+    def _lines_at(self, width: int) -> list[StyleAndTextTuples]:
+        if width not in self._lines:
+            fragments = _text_to_fragments(self._console, self._content, width)
+            self._lines[width] = list(split_lines(fragments))
+        return self._lines[width]
+
+    def preferred_height(
+        self, width, max_available_height, wrap_lines, get_line_prefix
+    ) -> int:
+        return len(self._lines_at(width))
+
+    def create_content(self, width: int, height: int | None) -> UIContent:
+        lines = self._lines_at(width)
+        return UIContent(get_line=lambda i: lines[i], line_count=len(lines))
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +556,13 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str | None, str, str], ...]], ...] 
     ),
     (
         "Administration",
-        (("flush", "flush [-c|-a]", "Delete download records from database"),),
+        (
+            (
+                "flush",
+                "flush [-c|-a]",
+                "Count the records a flush would delete (deletes none)",
+            ),
+        ),
     ),
     (
         "Navigation",
@@ -684,12 +725,16 @@ class InteractiveDashboard:
             focused_element=self._input_window,
         )
 
-    def _render_output(self) -> DynamicContainer:
-        """DynamicContainer callable: render current snapshot + feedback."""
+    def _render_output(self) -> Window:
+        """DynamicContainer callable: render current snapshot + feedback.
+
+        Rich wraps the lines at the window's width; should prompt_toolkit
+        count a character's cells otherwise than Rich, the window wraps what
+        is left instead of cutting it (#141).
+        """
         snapshot: AppSnapshot = self.state.snapshot
         content = self._render(snapshot)
-        fragments = _text_to_fragments(self._console, content)
-        return Window(FormattedTextControl(fragments, focusable=False))
+        return Window(_RichTextControl(self._console, content), wrap_lines=True)
 
     # -- rendering (single render owner) --------------------------------
     def _render(self, snapshot: AppSnapshot):

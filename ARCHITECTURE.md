@@ -947,7 +947,12 @@ loop, prompt_toolkit's, and starts no thread beside it:
   answers of the commands, which `clear` and Ctrl+L empty (#66). The `forgedl`
   logger's warnings show there too while the app runs. Each answer's markup is parsed
   when it comes, with its style as the base of its text, so no closing tag follows its
-  last value (#58).
+  last value (#58). Rich lays the screen's text out at the width prompt_toolkit gives
+  its window (`_RichTextControl`), not at the console's (`COLUMNS`, else the
+  terminal's), so a line wider than the window goes on to the next one; a word too
+  long for a line, as a path or a SHA-256, is broken at its edge. Should
+  prompt_toolkit count a character's cells otherwise than Rich, the window wraps the
+  rest of the line, so none is cut (#141).
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

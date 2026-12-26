@@ -508,5 +508,11 @@ is made.
 - A download, or a chunk, that failed at its first attempt says `failed after 1
   attempt`, not `1 attempts`: every certificate that fails verification, and every
   failure with `retry_attempts = 0` (#131).
+- `download --watch` ends a failed download's bar with its whole reason, as
+  `ID 7: FAILED: Download failed after 1 attempt: Cannot connect to host
+  127.0.0.1:9: Connection refused`: it cut the reason at 30 characters, mid-word
+  (`... after 1 attemp`), so the cause never showed. Once a download has failed, the
+  bars' first column wraps, so a long reason goes on under its start and every bar
+  keeps its size, speed and percentage (#134).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -198,7 +198,8 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - Its `exit`, `quit` and `q`, in any case, leave it (#80).
 - Up and Down recall a command with the cursor at its end (#117).
 - Its `help` names every command and key, and `help COMMAND` shows only that
-  command's (#80).
+  command's (#80). It says its `flush` counts the records a flush would delete and
+  deletes none, as it does (#141).
 - Its `verify` of a file that fails says why, and its `info` shows the download's
   verification, as the CLI's do (#66).
 

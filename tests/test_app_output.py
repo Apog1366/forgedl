@@ -260,6 +260,16 @@ class TestHelp:
     async def test_an_alias(self, run, alias: str) -> None:
         assert await run(f"help {alias}") == await run("help exit")
 
+    async def test_flush_says_it_deletes_none(self, run) -> None:
+        """The app's flush counts the records a flush would delete, and deletes
+        none; its help said it deleted them (#141)."""
+        shown = await run("help flush", "flush -c")
+
+        assert [line.split(maxsplit=2)[2] for line in shown[:1]] == [
+            "Count the records a flush would delete (deletes none)"
+        ]
+        assert shown[1:] == ["Would delete 0 completed download record(s)"]
+
     async def test_an_unknown_command(self, run) -> None:
         shown = await run("help config [x]")
 

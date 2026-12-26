@@ -556,7 +556,13 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str | None, str, str], ...]], ...] 
     ),
     (
         "Administration",
-        (("flush", "flush [-c|-a]", "Delete download records from database"),),
+        (
+            (
+                "flush",
+                "flush [-c|-a]",
+                "Count the records a flush would delete (deletes none)",
+            ),
+        ),
     ),
     (
         "Navigation",

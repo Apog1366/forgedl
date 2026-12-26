@@ -577,5 +577,9 @@ is made.
   what did not fit the window: at 80 columns with `COLUMNS=200`, `verify`'s
   `Verified download #1: SHA-256=...` showed 50 of the hash's 64 digits, and a long
   Destination in `info` was cut (#141).
+- The interactive app's `help` says its `flush` counts the records a flush would
+  delete and deletes none, as it does and the README says. It said `Delete download
+  records from database`, and `flush -c` then answered `Would delete 5 completed
+  download record(s)` (#141).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

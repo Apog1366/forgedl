@@ -8,7 +8,7 @@ name = "forgedl"
 # The version's one place (#18): the code reads it from the installed package.
 # How it is raised for a release: RELEASING.md.
 version = "0.1.0"
-description = "A simple and reliable command-line download manager for Linux"
+description = "A command-line download manager with concurrent HTTP downloads, pause/resume, persistent state, and live progress monitoring"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"

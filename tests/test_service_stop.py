@@ -25,6 +25,7 @@ from typer.testing import CliRunner
 
 import forgedl.cli as cli
 from forgedl import api
+from forgedl.config import ConfigManager
 from forgedl.service.__main__ import ServiceHandler, Shutdown, run_service
 from forgedl.service.download_handler import STOPPING, DownloadService, StopDeadline
 from forgedl.service.framing import decode_header, decode_payload
@@ -560,6 +561,11 @@ def test_a_restart_that_pauses_many_downloads_logs_no_error(
     service's output in ``service.log`` (the runtime folder's) often ended
     with 'Exception ignored in: <function _SelectorTransport.__del__>' and
     a TypeError, from connections the restart's polling opened."""
+    # All nine run at once: by default four do, and the rest wait (#124).
+    config = ConfigManager()
+    config.config_dir.mkdir(parents=True, exist_ok=True)
+    config.config_file.write_text("max_concurrent_files = 9\n", encoding="utf-8")
+    assert _run("service", "restart").exit_code == 0
     log = api.get_lifecycle().runtime_dir / "service.log"
     ids = [
         service.add(slow_server.url("/slow.bin"), tmp_path / f"slow{n}.bin").download_id

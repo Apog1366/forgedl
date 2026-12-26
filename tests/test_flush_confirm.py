@@ -95,7 +95,7 @@ ASKING = [
     (
         ["pause", "--all"],
         [],
-        "This will pause all actively downloading downloads.",
+        "This will pause all pending and downloading downloads.",
         "Pause them? [y/N]:",
         "BULK_PAUSE_DOWNLOADS",
     ),

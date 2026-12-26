@@ -1873,9 +1873,16 @@ class DownloadService:
     def bulk_pause_downloads(self, params: dict) -> dict:
         """Handle BULK_PAUSE_DOWNLOADS request.
 
-        Pause every downloading download as ``pause`` pauses one: its task is
-        stopped and it is recorded paused. A running download used to be
-        skipped as ``already paused or not active``, and none was paused (#45).
+        Pause every download the commands' table lets pause, pending or
+        downloading, as ``pause`` pauses one: its task is stopped and it is
+        recorded paused. A running download used to be skipped as ``already
+        paused or not active``, and none was paused (#45).
+
+        A pending one that waits for its turn (``max_concurrent_files``)
+        leaves the line with no slot taken (:attr:`download_slots`), so none
+        starts as the downloading ones free their slots. --all paused only the
+        downloading ones, and with more downloads than the limit those that
+        waited started at once (#143).
         """
         if not self.database:
             return {"error": {"code": 500, "message": "Database not initialized"}}
@@ -1886,17 +1893,12 @@ class DownloadService:
         skipped = 0
         failed = 0
 
-        # Of the downloads the commands' table lets pause, the downloading
-        # ones: --all leaves a pending one to start.
+        # Every download the commands' table lets pause: the pending ones,
+        # those that wait for a slot among them, and the downloading ones.
         downloads = self.database.list_downloads()
-        downloading_downloads = [
-            d
-            for d in downloads
-            if d.allows(DownloadCommand.PAUSE)
-            and d.status == DownloadStatus.DOWNLOADING
-        ]
+        pausable_downloads = [d for d in downloads if d.allows(DownloadCommand.PAUSE)]
 
-        for download in downloading_downloads:
+        for download in pausable_downloads:
             eligible += 1
             try:
                 self._pause(download)

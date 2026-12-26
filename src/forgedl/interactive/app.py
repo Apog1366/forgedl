@@ -52,6 +52,7 @@ from rich.console import Console
 from rich.text import Text
 
 from ..api import (
+    FLUSHABLE_STATUSES,
     AsyncEventStream,
     DownloadInfo,
     DownloadNotFound,
@@ -437,23 +438,20 @@ class CommandExecutor(CommandExecutorProtocol):
 
     # -- flush / help ----------------------------------------------------
     async def _run_flush(self, parsed: ParsedCommand, interface: CommandInterface):
-        completed = "-c" in parsed.args or "--completed" in parsed.args
+        """Count the records ``forgedl flush`` would delete, from the same list:
+        every one with ``-a``, else (``-c`` is the default) those in
+        :data:`FLUSHABLE_STATUSES`. It deletes none."""
         delete_all = "-a" in parsed.args or "--all" in parsed.args
-        params = {}
-        if completed:
-            params["completed"] = True
-        if delete_all:
-            params["delete_all"] = True
         try:
-            downloads = await self._producer.api.list_downloads()
+            downloads = await self._producer.api.flushable(delete_all=delete_all)
         except UnexpectedReply:
             return _text_rich("[red]Could not list downloads for confirmation[/]", "red")
         except ServiceError as exc:
             return _text_rich(f"[red]Error:[/] {escape(str(exc))}", "red")
         if delete_all:
             return _text_rich(f"[yellow]Would delete {len(downloads)} download record(s)[/]", "yellow")
-        completed_count = sum(1 for d in downloads if d.status == "completed")
-        return _text_rich(f"[yellow]Would delete {completed_count} completed download record(s)[/]", "yellow")
+        statuses = ", ".join(FLUSHABLE_STATUSES)
+        return _text_rich(f"[yellow]Would delete {len(downloads)} download record(s) ({statuses})[/]", "yellow")
 
 
 def _verify_feedback(download_id: int, result: Verification) -> Text:

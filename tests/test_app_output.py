@@ -220,6 +220,13 @@ class TestHelp:
             assert usage in usages
         assert "Ctrl+C / exit" not in usages
 
+    async def test_every_row_fits_in_80_columns(self, run) -> None:
+        """The app is laid out for an 80-column terminal and its answers do not
+        wrap, so a longer row is cut off: ``download -i FILE``'s was 85 (#124)."""
+        shown = await run("help")
+
+        assert max(len(line) for line in shown) <= 80
+
     @pytest.mark.parametrize("command", sorted(COMMANDS))
     async def test_each_command(self, run, command: str) -> None:
         """Each command has its rows, which the whole help shows."""

@@ -510,7 +510,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str | None, str, str], ...]], ...] 
             (
                 "download",
                 "download -i FILE",
-                "Batch-add downloads from a .txt URL file (or type its path)",
+                "Batch-add from a URL file (or type its path)",
             ),
             ("pause", "pause <ID>", "Pause a download"),
             ("resume", "resume <ID>", "Resume a paused download"),

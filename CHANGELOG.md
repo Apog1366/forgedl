@@ -65,6 +65,10 @@ is made.
   (a download without `-o` saves in the command's folder, #37); and
   `DECISIONS.md`, `KNOWN_ISSUES.md` and `HOME_INVESTIGATION/`, about a design neither
   tree has now.
+- `test_controlled_http_server_range_request`, merged from upstream into
+  `tests/test_persistent_resume.py`: it served a byte range with aiohttp and fetched
+  it with aiohttp's client, calling no ForgeDL code. The resume tests in that file
+  check the byte ranges ForgeDL itself asks for (#139).
 
 ### Fixed
 

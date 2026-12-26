@@ -13,6 +13,7 @@ from forgedl.utils import (
     get_data_dir,
     get_database_path,
     numbered,
+    read_url_file,
     unique_path,
 )
 
@@ -174,3 +175,41 @@ def test_unique_path_passes_taken_destinations_and_files(tmp_path: Path) -> None
 
     assert unique_path(tmp_path / "setup.bin", taken) == tmp_path / "setup (2).bin"
     assert unique_path(tmp_path / "other.bin", taken) == tmp_path / "other.bin"
+
+
+class TestReadUrlFile:
+    """The file of URLs that ``download -i`` and the app read (#124, from
+    upstream's tests)."""
+
+    def test_its_urls_in_order_without_blank_lines_or_comments(
+        self, tmp_path: Path
+    ) -> None:
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text(
+            "https://example.com/a\n"
+            "\n"
+            "# a comment\n"
+            "  https://example.com/b  \n"
+            "https://example.com/a\n"
+        )
+        assert read_url_file(url_file) == [
+            "https://example.com/a",
+            "https://example.com/b",
+            "https://example.com/a",
+        ]
+
+    def test_a_line_that_is_not_a_url_is_named(self, tmp_path: Path) -> None:
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text("https://example.com/a\nnotaurl\n")
+        with pytest.raises(ValueError, match=r"Invalid URL on line\(s\): 2"):
+            read_url_file(url_file)
+
+    def test_a_file_with_no_url_is_refused(self, tmp_path: Path) -> None:
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text("\n\n# only comments\n")
+        with pytest.raises(ValueError, match="no URLs"):
+            read_url_file(url_file)
+
+    def test_a_missing_file_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="Cannot read input file"):
+            read_url_file(tmp_path / "missing.txt")

@@ -50,6 +50,7 @@ from ..utils import (
     filename_from_url,
     get_database_path,
     get_next_download_id,
+    is_http_url,
     unique_path,
 )
 from .coalescer import ProgressCoalescer
@@ -784,7 +785,8 @@ class DownloadService:
         first free numbered name (``setup (1).bin``), and the reply's
         ``note`` says so.
 
-        While a stop waits it is refused (503, :meth:`_stopping`).
+        A URL that is not HTTP or HTTPS is refused (400). While a stop waits
+        it is refused (503, :meth:`_stopping`).
         """
         refused = self._stopping()
         if refused is not None:
@@ -793,6 +795,15 @@ class DownloadService:
         url = params.get("url")
         if not url:
             return {"error": {"code": 400, "message": "Missing URL"}}
+        # Checked here as the CLI checks it, for every client: a URL the
+        # downloader cannot fetch is refused, and no record is made of it.
+        if not isinstance(url, str) or not is_http_url(url):
+            return {
+                "error": {
+                    "code": 400,
+                    "message": "Invalid URL: only HTTP and HTTPS URLs are supported",
+                }
+            }
 
         site, refused = self._site(params)
         if refused is not None:

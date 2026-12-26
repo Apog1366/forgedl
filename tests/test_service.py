@@ -1609,6 +1609,32 @@ def _in_process_service(tmp_path: Path, **config):
     return service
 
 
+class TestAddDownloadRefusesAnURLItCannotFetch:
+    """ADD_DOWNLOAD refuses a URL that is not HTTP or HTTPS (400), as the CLI
+    does, for every client: before, the service recorded the download, which
+    then failed at once (#124, from upstream)."""
+
+    @pytest.mark.parametrize(
+        "url", ["ftp://example.com/a.bin", "not a url", "https://", 5]
+    )
+    def test_it_is_refused_and_nothing_is_recorded(self, tmp_path: Path, url) -> None:
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download({"url": url})
+            recorded = service.database.list_downloads()
+        finally:
+            service.database.close()
+
+        assert reply == {
+            "error": {
+                "code": 400,
+                "message": "Invalid URL: only HTTP and HTTPS URLs are supported",
+            }
+        }
+        assert recorded == []
+        assert service.download_tasks == {}
+
+
 class TestSetConfigChangesTheRequestLimit:
     """A SET_CONFIG that changes ``max_http_requests`` in a running service
     succeeds, and the downloads after it run under the new limit (#124, from

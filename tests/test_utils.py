@@ -12,6 +12,7 @@ from forgedl.utils import (
     format_bytes,
     get_data_dir,
     get_database_path,
+    http_url,
     numbered,
     read_url_file,
     unique_path,
@@ -177,6 +178,64 @@ def test_unique_path_passes_taken_destinations_and_files(tmp_path: Path) -> None
     assert unique_path(tmp_path / "other.bin", taken) == tmp_path / "other.bin"
 
 
+class TestHttpUrl:
+    """The URL a download records and fetches. A scheme is read whatever its
+    case (RFC 3986), and the spaces around a URL are no part of it: before,
+    ``HTTP://`` and `` http://`` passed the check, were recorded, and failed
+    at once, 'Only HTTP and HTTPS URLs are supported'."""
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("http://example.com/a.bin", "http://example.com/a.bin"),
+            ("HTTP://example.com/a.bin", "http://example.com/a.bin"),
+            ("Https://Example.com/A.bin", "https://Example.com/A.bin"),
+            (" http://example.com/a.bin", "http://example.com/a.bin"),
+            ("\thttps://example.com/a b.bin  \n", "https://example.com/a b.bin"),
+        ],
+    )
+    def test_a_url_it_takes(self, url: str, expected: str) -> None:
+        assert http_url(url) == expected
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "ftp://example.com/a.bin",
+            "example.com/a.bin",
+            "https://",
+            "",
+            " ",
+            # urlsplit takes off a control character before the scheme.
+            "\x01http://example.com/a.bin",
+        ],
+    )
+    def test_a_url_that_is_not_http_is_refused(self, url: str) -> None:
+        with pytest.raises(
+            ValueError,
+            match="^Invalid URL: only HTTP and HTTPS URLs are supported$",
+        ):
+            http_url(url)
+
+    @pytest.mark.parametrize(
+        ("url", "cause"),
+        [
+            ("https://:443/x", "Invalid URL: it names no host"),
+            ("http://user@/x", "Invalid URL: it names no host"),
+            ("http://host:99999/x", "Invalid URL: its port is not a number from 0 to 65535"),
+            ("http://host:x/x", "Invalid URL: its port is not a number from 0 to 65535"),
+            ("http://[::1/x", "Invalid URL: its host cannot be read (Invalid IPv6 URL)"),
+        ],
+    )
+    def test_a_url_no_request_can_fetch_is_refused_naming_why(
+        self, url: str, cause: str
+    ) -> None:
+        """Before, such a URL was taken, retried 4 times, and failed 'Download
+        failed after 4 attempts: <the URL>'."""
+        with pytest.raises(ValueError) as refused:
+            http_url(url)
+        assert str(refused.value) == cause
+
+
 class TestReadUrlFile:
     """The file of URLs that ``download -i`` and the app read (#124, from
     upstream's tests)."""
@@ -196,6 +255,14 @@ class TestReadUrlFile:
             "https://example.com/a",
             "https://example.com/b",
             "https://example.com/a",
+        ]
+
+    def test_its_urls_are_the_ones_fetched(self, tmp_path: Path) -> None:
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text("HTTP://example.com/a\nHttps://example.com/B\n")
+        assert read_url_file(url_file) == [
+            "http://example.com/a",
+            "https://example.com/B",
         ]
 
     def test_a_line_that_is_not_a_url_is_named(self, tmp_path: Path) -> None:

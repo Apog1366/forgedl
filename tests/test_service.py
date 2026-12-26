@@ -1634,6 +1634,71 @@ class TestAddDownloadRefusesAnURLItCannotFetch:
         assert recorded == []
         assert service.download_tasks == {}
 
+    @pytest.mark.parametrize(
+        ("url", "message"),
+        [
+            ("https://:443/x", "Invalid URL: it names no host"),
+            (
+                "http://host:99999/x",
+                "Invalid URL: its port is not a number from 0 to 65535",
+            ),
+        ],
+    )
+    def test_a_url_with_no_host_or_port_is_refused_naming_why(
+        self, tmp_path: Path, url: str, message: str
+    ) -> None:
+        """Before, it was recorded, retried 4 times, and failed 'Download
+        failed after 4 attempts: <the URL>'."""
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download({"url": url})
+            recorded = service.database.list_downloads()
+        finally:
+            service.database.close()
+
+        assert reply == {"error": {"code": 400, "message": message}}
+        assert recorded == []
+        assert service.download_tasks == {}
+
+
+class TestAddDownloadTakesASchemeInAnyCase:
+    """A URL whose scheme has a capital letter, or with a space before it, is
+    downloaded and recorded as fetched (``http://``). Before, the service
+    recorded it as typed, and the downloader failed it at once: 'Only HTTP and
+    HTTPS URLs are supported'."""
+
+    PAYLOAD = bytes(range(256)) * 4
+
+    @pytest.mark.parametrize("typed", ["HTTP://", "Http://", " http://"])
+    async def test_it_is_downloaded(self, tmp_path: Path, typed: str) -> None:
+        import asyncio
+
+        from forgedl.models import DownloadStatus
+
+        from .browser_server import FileServer
+
+        files = FileServer({"/f.bin": self.PAYLOAD}).start()
+        url = files.url("/f.bin")
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download(
+                {
+                    "url": typed + url.removeprefix("http://"),
+                    "output_path": str(tmp_path / "f.bin"),
+                }
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+            record = service.database.get_download(reply["download_id"])
+        finally:
+            files.stop()
+            service.database.close()
+
+        assert record.url == url
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "f.bin").read_bytes() == self.PAYLOAD
+
 
 class TestSetConfigChangesTheRequestLimit:
     """A SET_CONFIG that changes ``max_http_requests`` in a running service

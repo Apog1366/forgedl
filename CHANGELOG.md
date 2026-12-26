@@ -572,5 +572,10 @@ is made.
   with no scheme is a path when it names a file, starts with `/`, `./`, `../` or
   `~`, holds a backslash, ends in `.txt`, or holds a slash after a folder that is
   there (#141).
+- The interactive app wraps a line wider than its window at the window's width.
+  It laid its text out at the width `COLUMNS` gave, else the terminal's, and cut
+  what did not fit the window: at 80 columns with `COLUMNS=200`, `verify`'s
+  `Verified download #1: SHA-256=...` showed 50 of the hash's 64 digits, and a long
+  Destination in `info` was cut (#141).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

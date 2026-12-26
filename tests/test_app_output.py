@@ -12,6 +12,9 @@ import logging
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+from prompt_toolkit.layout.screen import Screen, WritePosition
+from rich.console import Console
 
 import forgedl.api as api
 from forgedl.interactive.app import (
@@ -221,8 +224,8 @@ class TestHelp:
         assert "Ctrl+C / exit" not in usages
 
     async def test_every_row_fits_in_80_columns(self, run) -> None:
-        """The app is laid out for an 80-column terminal and its answers do not
-        wrap, so a longer row is cut off: ``download -i FILE``'s was 85 (#124)."""
+        """The app is laid out for an 80-column terminal, where a longer row
+        would take a second line: ``download -i FILE``'s was 85 (#124)."""
         shown = await run("help")
 
         assert max(len(line) for line in shown) <= 80
@@ -434,3 +437,77 @@ class TestBracketedText:
         assert "Service: DISCONNECTED ([Errno 111] [x] refused)" in self.screen(
             dashboard
         )
+
+
+class TestALineWiderThanTheWindow:
+    """A line wider than the app's window goes on to the next one; none is cut
+    (#141). Rich laid the output out at its console's width (the ``COLUMNS``
+    variable, else the terminal's), and the window cut what did not fit: at 80
+    columns with ``COLUMNS=200``, verify's line showed 50 of the SHA-256's 64
+    digits, and info's long Destination was cut.
+
+    The screen is drawn as the app draws it, in a window ``columns`` cells
+    wide; the console is as wide as the window, or wider."""
+
+    SHA = "5576a58a474142a55f619be58eea2c14d7d7937cb99d5ef600a704fcde5ddbd8"
+    DESTINATION = (
+        "/downloads/a-rather-long-folder-name-for-the-destination"
+        "/and-a-second-level/a-download-with-a-long-name.bin"
+    )
+
+    async def screen(self, command: str, columns: int, console: int) -> list[str]:
+        """The lines the output area shows after ``command``."""
+        record = {**RECORD, "output_path": self.DESTINATION, "error": None}
+        verified = {"download_id": 1, "verified": True, "sha256": self.SHA}
+        producer = Producer(record, {"VERIFY_DOWNLOAD": (True, verified, None)})
+        dashboard = InteractiveDashboard(app_state=AppState())
+        dashboard._console = Console(width=console)
+        name, *args = command.split()
+        parsed = ParsedCommand(raw=command, command=name, args=args)
+        dashboard._emit_feedback(await CommandExecutor(producer).execute(parsed, None))
+        screen = Screen()
+        dashboard._render_output().write_to_screen(
+            screen,
+            MouseHandlers(),
+            WritePosition(xpos=0, ypos=0, width=columns, height=24),
+            parent_style="",
+            erase_bg=False,
+            z_index=None,
+        )
+        drawn = [
+            "".join(screen.data_buffer[y][x].char for x in range(columns)).rstrip()
+            for y in range(24)
+        ]
+        return drawn[drawn.index("Output:") + 1 :]
+
+    @pytest.mark.parametrize("console", [80, 200])
+    async def test_verify_shows_the_whole_sha256_at_80_columns(
+        self, console: int
+    ) -> None:
+        shown = await self.screen("verify 1", 80, console)
+
+        assert shown[:2] == ["Verified download #1:", f"SHA-256={self.SHA}"]
+
+    @pytest.mark.parametrize(("columns", "console"), [(40, 40), (40, 200)])
+    async def test_a_sha256_wider_than_the_window_is_broken_at_its_edge(
+        self, columns: int, console: int
+    ) -> None:
+        shown = await self.screen("verify 1", columns, console)
+
+        assert shown[:4] == [
+            "Verified download #1:",
+            f"SHA-256={self.SHA[:32]}",
+            self.SHA[32:],
+            "",
+        ]
+
+    @pytest.mark.parametrize(("columns", "console"), [(80, 80), (80, 200), (40, 200)])
+    async def test_info_shows_the_whole_destination(
+        self, columns: int, console: int
+    ) -> None:
+        shown = await self.screen("info 1", columns, console)
+
+        start = shown.index("  Destination:")
+        end = next(i for i, line in enumerate(shown) if line.startswith("  Status:"))
+        assert "".join(shown[start + 1 : end]) == self.DESTINATION
+        assert all(len(line) <= columns for line in shown)

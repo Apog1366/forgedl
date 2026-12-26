@@ -21,6 +21,8 @@ separate from dashboard state in :mod:`forgedl.interactive.app_state`.
 from __future__ import annotations
 
 import logging
+import os
+import re
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +57,13 @@ ALIASES = {
 }
 
 BARE_URL_PREFIXES = ("http://", "https://")
+
+# The start of a URL of any scheme: the scheme as RFC 3986 writes it, then
+# "://" (``https://``, ``ftp://``).
+_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+# The starts that make text a path, whether or not it names a file.
+_PATH_STARTS = ("/", "./", "../", "~")
 
 
 @dataclass
@@ -169,17 +178,27 @@ def _is_bare_url(text: str) -> bool:
 def is_file_input(text: str) -> bool:
     """Whether ``text`` is read as the path of a file of URLs, as ``-i`` reads.
 
-    A bare URL is never one. Any other text is when it names a file (``~``
-    expanded), or looks like a path: it holds a ``/`` or a ``\\``, or ends in
-    ``.txt``. So ``urls.txt`` typed alone downloads the URLs in it, and
-    ``download urls.txt`` does as ``download -i urls.txt``.
+    A URL of any scheme is never one: text that starts with a scheme and
+    ``://`` (``https://``, ``ftp://``) is sent as a URL, and the service
+    refuses all but HTTP and HTTPS with its reason. Any other text is when it
+    names a file (``~`` expanded), or is written as a path: it starts with
+    ``/``, ``./``, ``../`` or ``~``, holds a ``\\``, ends in ``.txt``, or
+    holds a ``/`` after a folder that is there. So ``urls.txt`` typed alone
+    downloads the URLs in it, and ``download urls.txt`` does as ``download -i
+    urls.txt``, while a URL with no scheme, as ``example.com/file.bin``, is
+    sent as a URL.
     """
     t = text.strip()
-    if not t or _is_bare_url(t):
+    if not t or _URL_SCHEME.match(t):
         return False
-    if Path(t).expanduser().is_file():
+    path = os.path.expanduser(t)
+    if Path(path).is_file():
         return True
-    return "/" in t or "\\" in t or t.endswith(".txt")
+    if t.startswith(_PATH_STARTS) or "\\" in t or t.endswith(".txt"):
+        return True
+    # dirname keeps a trailing slash's folder: "example.com/" is not ".".
+    folder = os.path.dirname(path)
+    return bool(folder) and Path(folder).is_dir()
 
 
 def _longest_common_prefix(matches: list[str]) -> str:
@@ -299,9 +318,10 @@ class CommandInterface:
         parts = raw.split(None, 1)
         cmd = parts[0].lower()
         cmd = ALIASES.get(cmd, cmd)
-        if cmd not in COMMANDS and is_file_input(raw):
+        if cmd not in COMMANDS and (is_file_input(raw) or _URL_SCHEME.match(raw)):
             # No command: the path of a file of URLs, typed alone (a path
-            # with spaces in it is one argument).
+            # with spaces in it is one argument), or a URL of another scheme,
+            # which the service refuses, saying it takes only HTTP and HTTPS.
             return ParsedCommand(raw=raw, command="download", args=[raw])
         args = parts[1].split() if len(parts) > 1 else []
         return ParsedCommand(raw=text.strip(), command=cmd, args=args)

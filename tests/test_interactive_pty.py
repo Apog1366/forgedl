@@ -42,6 +42,9 @@ from .browser_server import FileServer
 ONE = bytes(range(256)) * 40
 TWO = bytes(reversed(range(256))) * 60
 
+# The service's refusal of a URL that is not HTTP or HTTPS.
+NOT_HTTP = "Invalid URL: only HTTP and HTTPS URLs are supported"
+
 
 @pytest.fixture(scope="module")
 def nowhere():
@@ -831,6 +834,30 @@ class TestInteractivePTY:
             session.send_ctrl_c()
             session.close()
 
+    @pytest.mark.parametrize(
+        "typed",
+        [
+            "download ftp://host/file.bin",
+            "ftp://host/file.bin",
+            "download example.com/file.bin",
+        ],
+    )
+    def test_a_url_not_http_is_refused_by_the_service(
+        self, started_service, runtime_env, typed
+    ):
+        """A URL of another scheme, given to download or typed alone, or one
+        with no scheme given to download, goes to the service, which says why
+        it refuses it: it is not read as a file's path (#141)."""
+        session = self._start_session(runtime_env)
+        try:
+            session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
+            session.send_line(typed)
+            output = session.wait_for(NOT_HTTP, timeout=10.0)
+            assert "Error reading URL file" not in output
+        finally:
+            session.send_ctrl_c()
+            session.close()
+
 
 class TestUrlFileInput:
     """A file of URLs given by its path, not with ``-i`` (#124, from upstream):
@@ -838,15 +865,19 @@ class TestUrlFileInput:
 
     @staticmethod
     def _executor():
-        """The app's executor, and the ADD_DOWNLOAD requests it sends."""
+        """The app's executor, and the ADD_DOWNLOAD requests it sends. A URL
+        that is not HTTP or HTTPS is refused, as the service refuses it."""
         import forgedl.api as api
         from forgedl.interactive.app import CommandExecutor
+        from forgedl.utils import is_http_url
 
         sent: list[dict] = []
 
         async def send(method: str, params: dict):
             assert method == "ADD_DOWNLOAD", method
             sent.append(params)
+            if not is_http_url(params["url"]):
+                return False, None, NOT_HTTP
             return True, {"download_id": len(sent), "status": "pending"}, None
 
         class Producer:
@@ -888,6 +919,76 @@ class TestUrlFileInput:
     def test_an_unknown_word_is_still_an_unknown_command(self):
         interface, parsed = self._parse("config")
         assert parsed.command == "config"
+        assert interface.validate(parsed).startswith("Unknown command")
+
+    @pytest.mark.parametrize(
+        ("typed", "a_path"),
+        [
+            # A URL of any scheme, or with none, that names no file (#141).
+            ("ftp://host/file.bin", False),
+            ("ftp://host/urls.txt", False),
+            ("s3://bucket/key", False),
+            ("http://host/a b", False),
+            ("host/file.bin", False),
+            ("example.com/file.bin", False),
+            ("example.com/", False),
+            ("missing", False),
+            # Text that names a file, or is written as a path.
+            ("named.com/urls", True),
+            ("lists/missing", True),
+            ("lists/", True),
+            ("./missing", True),
+            ("../missing", True),
+            ("/missing/urls", True),
+            ("~/missing", True),
+            ("lists\\missing", True),
+            ("missing.txt", True),
+        ],
+    )
+    def test_what_is_read_as_a_path(self, tmp_path, monkeypatch, typed, a_path):
+        """Text is a file's path when it names a file or is written as one: a
+        URL, of another scheme or with none, is not (#141)."""
+        from forgedl.interactive.command_interface import is_file_input
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "lists").mkdir()
+        (tmp_path / "named.com").mkdir()
+        (tmp_path / "named.com" / "urls").write_text("https://example.com/a\n")
+
+        assert is_file_input(typed) is a_path
+
+    @pytest.mark.parametrize(
+        ("typed", "url"),
+        [
+            ("ftp://host/file.bin", "ftp://host/file.bin"),
+            ("download ftp://host/file.bin", "ftp://host/file.bin"),
+            ("download ftp://host/urls.txt", "ftp://host/urls.txt"),
+            ("download example.com/file.bin", "example.com/file.bin"),
+            ("download host/file.bin", "host/file.bin"),
+        ],
+    )
+    async def test_a_url_not_http_is_sent_and_refused(
+        self, tmp_path, monkeypatch, typed, url
+    ):
+        """A URL of another scheme, typed alone or given to download, or one
+        with no scheme given to download, is sent as a URL, and the service's
+        refusal is shown; it is not read as a file's path (#141)."""
+        monkeypatch.chdir(tmp_path)
+        executor, sent = self._executor()
+        interface, parsed = self._parse(typed)
+
+        result = await executor.execute(parsed, interface)
+
+        assert [params["url"] for params in sent] == [url]
+        assert self._shown(result) == f"Added 0 download(s).\nError: {NOT_HTTP}"
+
+    def test_a_url_with_no_scheme_typed_alone_is_an_unknown_command(
+        self, tmp_path, monkeypatch
+    ):
+        """Typed alone, text with no scheme that is no path is no command."""
+        monkeypatch.chdir(tmp_path)
+        interface, parsed = self._parse("example.com/file.bin")
+        assert parsed.command == "example.com/file.bin"
         assert interface.validate(parsed).startswith("Unknown command")
 
     @pytest.mark.parametrize("typed", ["{file}", "download {file}", "download -i {file}"])

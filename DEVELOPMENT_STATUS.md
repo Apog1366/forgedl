@@ -121,6 +121,10 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
   failed as it started, `HTTP concurrency limit changed from 2 to 8` (#140).
 - `download` of a URL that is not HTTP or HTTPS is refused by the service too, for
   every client, and nothing is recorded (#124).
+- A URL whose scheme has a capital letter (`HTTP://`, `Https://`) or with spaces
+  around it downloads, recorded as fetched (`http://`, no spaces), from every client
+  and a URL file; it was recorded as typed and failed at once, `Only HTTP and HTTPS
+  URLs are supported` (#148).
 
 ### The event stream
 

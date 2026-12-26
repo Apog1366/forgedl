@@ -2635,3 +2635,52 @@ class TestDestinationFolder:
             result = CliRunner().invoke(cli.app, ["info", str(download_id)])
             assert result.exit_code == 0, result.output
             assert f"Destination: {path}" in result.output.splitlines()
+
+
+class TestDownloadSendsTheURLFetched:
+    """``download`` sends a URL as it is fetched: a scheme in capitals in
+    lower case, the spaces around it taken off. A URL it cannot fetch is
+    refused, naming why, and nothing is sent."""
+
+    @pytest.fixture
+    def sent(self, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+        """A running service that takes every download: what each add sent."""
+        import forgedl.service.lifecycle as lifecycle_module
+
+        added: list[dict] = []
+
+        def send(method: str, params: dict):
+            if method == "ADD_DOWNLOAD":
+                added.append(params)
+                return True, {"download_id": len(added), "status": "pending"}, None
+            return False, None, "Unexpected method"
+
+        class MockLifecycle:
+            def is_service_running(self):
+                return True
+
+        monkeypatch.setattr(api, "send_ipc_request", send)
+        monkeypatch.setattr(lifecycle_module, "ServiceLifecycle", lambda: MockLifecycle())
+        monkeypatch.setattr(
+            cli, "console", Console(width=400, force_terminal=False, color_system=None)
+        )
+        return added
+
+    @pytest.mark.parametrize(
+        "typed",
+        ["HTTP://example.com/a.bin", "Http://example.com/a.bin", " http://example.com/a.bin"],
+    )
+    def test_a_scheme_in_any_case(self, sent, typed: str) -> None:
+        result = CliRunner().invoke(cli.app, ["download", typed])
+
+        assert result.exit_code == 0, result.output
+        assert [params["url"] for params in sent] == ["http://example.com/a.bin"]
+
+    def test_a_url_that_is_not_http_is_refused(self, sent) -> None:
+        result = CliRunner().invoke(cli.app, ["download", "ftp://example.com/a.bin"])
+
+        assert result.exit_code == 1
+        assert result.output.splitlines() == [
+            "Error: Invalid URL: only HTTP and HTTPS URLs are supported"
+        ]
+        assert sent == []

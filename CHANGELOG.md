@@ -586,5 +586,11 @@ is made.
   `-a` every one. It counted only the completed ones: with 1 verified and 2
   completed, `flush -c` said `Would delete 2 completed download record(s)` where
   `forgedl flush` listed 3 (#141).
+- A URL whose scheme has a capital letter (`HTTP://`, `Https://`) or with spaces
+  around it is downloaded, and recorded with its scheme in lower case and no spaces.
+  `download`, a URL file and the service took it, recorded it as typed, and the
+  download then failed at once, `Only HTTP and HTTPS URLs are supported`. `download`
+  of a URL that is not HTTP or HTTPS says `Invalid URL: only HTTP and HTTPS URLs are
+  supported`, as the service does (#148).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -20,7 +20,7 @@ from .models import (
 )
 from .progress import ProgressCallbacks, ProgressTracker
 from .site_request import SiteRequest
-from .utils import get_data_dir
+from .utils import get_data_dir, http_url
 
 logger = logging.getLogger(__name__)
 
@@ -306,8 +306,9 @@ class DownloadManager:
         self._validate_config(config)
         self._ensure_http_semaphore(config.max_http_requests)
 
-        if not download.url.startswith(("http://", "https://")):
-            raise ValueError("Only HTTP and HTTPS URLs are supported")
+        # A URL no request can fetch fails at once, naming why, never after
+        # its retries.
+        http_url(download.url)
 
         output_path = download.output_path.expanduser()
         download.output_path = output_path
@@ -703,8 +704,7 @@ class DownloadManager:
         self._validate_config(config)
         self._ensure_http_semaphore(config.max_http_requests)
 
-        if not download.url.startswith(("http://", "https://")):
-            raise ValueError("Only HTTP and HTTPS URLs are supported")
+        http_url(download.url)
 
         output_path = download.output_path.expanduser()
         download.output_path = output_path

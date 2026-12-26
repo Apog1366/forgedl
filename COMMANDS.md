@@ -74,8 +74,12 @@ forgedl download https://example.com/file.zip --watch
 
 - Give a URL or `--input-file`, not both and not neither; `--output` with
   `--input-file` is refused. Each of these prints an error and exits 1.
-- A URL that is not HTTP or HTTPS is refused. In a URL file, one such line refuses the
-  whole file before anything is added: `Error: Invalid URL on line(s): 3`.
+- A URL that is not HTTP or HTTPS is refused: `Error: Invalid URL: only HTTP and HTTPS
+  URLs are supported`. In a URL file, one such line refuses the whole file before
+  anything is added: `Error: Invalid URL on line(s): 3`.
+- A scheme is read in any case, and the spaces around a URL are taken off: `forgedl
+  download 'HTTP://example.com/f.bin '` downloads `http://example.com/f.bin`, the
+  URL `info` then shows.
 - Without `--output`, the file is named after the URL's last path segment
   (`file.zip`), or `download.bin` when the URL has none, in the folder the command
   runs in, as with `-o .`. A folder of that name in the way is refused

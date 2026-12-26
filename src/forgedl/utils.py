@@ -172,23 +172,46 @@ def unique_path(path: Path, taken: Collection[Path]) -> Path:
     return candidate
 
 
-def is_http_url(url: str) -> bool:
-    """Check whether a URL is a valid HTTP or HTTPS URL."""
+def http_url(url: str) -> str:
+    """``url`` as it is recorded and fetched: the spaces around it taken off
+    and its scheme in lower case, as a scheme is read whatever its case (RFC
+    3986): ``HTTP://host/f.bin`` is ``http://host/f.bin``.
+
+    Raises ValueError, naming the cause, for a URL that is not HTTP or HTTPS:
+    no download can fetch one.
+    """
 
     from urllib.parse import urlsplit
 
+    url = url.strip()
     try:
         parsed = urlsplit(url)
-        return (
-            parsed.scheme in ("http", "https")
-            and bool(parsed.netloc)
-        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid URL: {exc}") from exc
+    scheme = parsed.scheme
+    # urlsplit also takes off control characters before the scheme; a URL
+    # that held one is refused rather than recorded with it.
+    if (
+        scheme not in ("http", "https")
+        or url[: len(scheme) + 1].lower() != scheme + ":"
+        or not parsed.netloc
+    ):
+        raise ValueError("Invalid URL: only HTTP and HTTPS URLs are supported")
+    return scheme + url[len(scheme) :]
+
+
+def is_http_url(url: str) -> bool:
+    """Whether :func:`http_url` takes ``url``."""
+
+    try:
+        http_url(url)
     except ValueError:
         return False
+    return True
 
 
 def read_url_file(input_file: Path) -> list[str]:
-    """Read URLs from a text file."""
+    """Read URLs from a text file, each as :func:`http_url` gives it."""
 
 
     input_file = input_file.expanduser()
@@ -210,11 +233,10 @@ def read_url_file(input_file: Path) -> list[str]:
         if not url or url.startswith("#"):
             continue
 
-        if not is_http_url(url):
+        try:
+            urls.append(http_url(url))
+        except ValueError:
             invalid_lines.append(line_number)
-            continue
-
-        urls.append(url)
 
     if invalid_lines:
         lines = ", ".join(str(number) for number in invalid_lines)

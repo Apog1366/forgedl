@@ -511,9 +511,34 @@ async def test_invalid_url_is_rejected(
 
     with pytest.raises(
         ValueError,
-        match="Only HTTP and HTTPS",
+        match="only HTTP and HTTPS",
     ):
         await manager.download(download, config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks", [1, 4])
+async def test_a_scheme_in_capitals_is_downloaded(
+    local_server,
+    tmp_path: Path,
+    chunks: int,
+) -> None:
+    """A record whose URL has a capital scheme (``HTTP://``), as one made
+    before the service wrote it in lower case, is downloaded: a scheme is
+    read whatever its case."""
+
+    base_url, payload = local_server
+    manager = DownloadManager()
+    manager.set_max_concurrent_chunks(chunks)
+    download = make_download(
+        "HTTP://" + base_url.removeprefix("http://") + "/file",
+        tmp_path / "file",
+    )
+
+    await manager.download(download, DownloadConfig(retry_attempts=0))
+
+    assert download.status == DownloadStatus.COMPLETED, download.error
+    assert (tmp_path / "file").read_bytes() == payload
 
 
 # ---------------------------------------------------------------------------

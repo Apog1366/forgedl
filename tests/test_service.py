@@ -1635,6 +1635,45 @@ class TestAddDownloadRefusesAnURLItCannotFetch:
         assert service.download_tasks == {}
 
 
+class TestAddDownloadTakesASchemeInAnyCase:
+    """A URL whose scheme has a capital letter, or with a space before it, is
+    downloaded and recorded as fetched (``http://``). Before, the service
+    recorded it as typed, and the downloader failed it at once: 'Only HTTP and
+    HTTPS URLs are supported'."""
+
+    PAYLOAD = bytes(range(256)) * 4
+
+    @pytest.mark.parametrize("typed", ["HTTP://", "Http://", " http://"])
+    async def test_it_is_downloaded(self, tmp_path: Path, typed: str) -> None:
+        import asyncio
+
+        from forgedl.models import DownloadStatus
+
+        from .browser_server import FileServer
+
+        files = FileServer({"/f.bin": self.PAYLOAD}).start()
+        url = files.url("/f.bin")
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download(
+                {
+                    "url": typed + url.removeprefix("http://"),
+                    "output_path": str(tmp_path / "f.bin"),
+                }
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+            record = service.database.get_download(reply["download_id"])
+        finally:
+            files.stop()
+            service.database.close()
+
+        assert record.url == url
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "f.bin").read_bytes() == self.PAYLOAD
+
+
 class TestSetConfigChangesTheRequestLimit:
     """A SET_CONFIG that changes ``max_http_requests`` in a running service
     succeeds, and the downloads after it run under the new limit (#124, from

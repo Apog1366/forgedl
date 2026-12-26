@@ -216,6 +216,25 @@ class TestHttpUrl:
         ):
             http_url(url)
 
+    @pytest.mark.parametrize(
+        ("url", "cause"),
+        [
+            ("https://:443/x", "Invalid URL: it names no host"),
+            ("http://user@/x", "Invalid URL: it names no host"),
+            ("http://host:99999/x", "Invalid URL: its port is not a number from 0 to 65535"),
+            ("http://host:x/x", "Invalid URL: its port is not a number from 0 to 65535"),
+            ("http://[::1/x", "Invalid URL: its host cannot be read (Invalid IPv6 URL)"),
+        ],
+    )
+    def test_a_url_no_request_can_fetch_is_refused_naming_why(
+        self, url: str, cause: str
+    ) -> None:
+        """Before, such a URL was taken, retried 4 times, and failed 'Download
+        failed after 4 attempts: <the URL>'."""
+        with pytest.raises(ValueError) as refused:
+            http_url(url)
+        assert str(refused.value) == cause
+
 
 class TestReadUrlFile:
     """The file of URLs that ``download -i`` and the app read (#124, from

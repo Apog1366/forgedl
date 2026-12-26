@@ -1741,6 +1741,100 @@ async def test_a_host_that_does_not_resolve_names_no_tls_setting(
 
 
 @pytest.fixture
+async def redirect_server():
+    """A local server whose ``/loop`` redirects to itself, and ``/nowhere``
+    to a URL with no host."""
+
+    async def loop(request: web.Request) -> web.Response:
+        return web.Response(status=302, headers={"Location": "/loop"})
+
+    async def nowhere(request: web.Request) -> web.Response:
+        return web.Response(status=302, headers={"Location": "http://:80/x.bin"})
+
+    app = web.Application()
+    app.router.add_get("/loop", loop)
+    app.router.add_get("/nowhere", nowhere)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks", [1, 4])
+async def test_a_redirect_loop_names_its_cause(
+    tmp_path: Path,
+    redirect_server: str,
+    chunks: int,
+) -> None:
+    """aiohttp's text for it is ``0, message='', url=...``."""
+
+    manager = DownloadManager()
+    manager.set_max_concurrent_chunks(chunks)
+    download = make_download(f"{redirect_server}/loop", tmp_path / "x.bin")
+
+    await manager.download(download, DownloadConfig(retry_attempts=0))
+
+    assert download.status == DownloadStatus.FAILED
+    assert download.error == (
+        "Download failed after 1 attempt: Too many redirects: 10 from "
+        f"{redirect_server}/loop (is it a redirect loop?)"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks", [1, 4])
+async def test_a_redirect_to_a_url_with_no_host_is_not_retried(
+    tmp_path: Path,
+    redirect_server: str,
+    chunks: int,
+) -> None:
+    """A URL no request can be made to names itself as one, and fails at
+    once: aiohttp's text for it is only the URL."""
+
+    manager = DownloadManager()
+    manager.set_max_concurrent_chunks(chunks)
+    download = make_download(f"{redirect_server}/nowhere", tmp_path / "x.bin")
+
+    await manager.download(
+        download, DownloadConfig(retry_attempts=3, retry_backoff_max=0.01)
+    )
+
+    assert download.status == DownloadStatus.FAILED
+    assert download.error.startswith(
+        "Download failed after 1 attempt: Invalid URL: http://:80/x.bin"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "cause"),
+    [
+        ("https://:443/x.bin", "it names no host"),
+        ("http://127.0.0.1:99999/x.bin", "its port is not a number from 0 to 65535"),
+    ],
+)
+async def test_a_url_no_request_can_fetch_fails_at_once_naming_why(
+    tmp_path: Path, url: str, cause: str
+) -> None:
+    """As a record made before the service refused one: it was retried, and
+    failed 'Download failed after 4 attempts: <the URL>'."""
+
+    download = make_download(url, tmp_path / "x.bin")
+
+    with pytest.raises(ValueError) as refused:
+        await DownloadManager().download(download, DownloadConfig())
+
+    assert str(refused.value) == f"Invalid URL: {cause}"
+
+
+@pytest.fixture
 async def self_signed_server(tmp_path: Path):
     """An HTTPS server whose certificate is its own, signed by no known CA."""
 

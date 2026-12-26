@@ -2684,3 +2684,19 @@ class TestDownloadSendsTheURLFetched:
             "Error: Invalid URL: only HTTP and HTTPS URLs are supported"
         ]
         assert sent == []
+
+    @pytest.mark.parametrize(
+        ("url", "cause"),
+        [
+            ("https://:443/x", "it names no host"),
+            ("http://host:99999/x", "its port is not a number from 0 to 65535"),
+        ],
+    )
+    def test_a_url_no_request_can_fetch_is_refused_naming_why(
+        self, sent, url: str, cause: str
+    ) -> None:
+        result = CliRunner().invoke(cli.app, ["download", url])
+
+        assert result.exit_code == 1
+        assert result.output.splitlines() == [f"Error: Invalid URL: {cause}"]
+        assert sent == []

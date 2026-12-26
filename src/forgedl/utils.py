@@ -177,8 +177,10 @@ def http_url(url: str) -> str:
     and its scheme in lower case, as a scheme is read whatever its case (RFC
     3986): ``HTTP://host/f.bin`` is ``http://host/f.bin``.
 
-    Raises ValueError, naming the cause, for a URL that is not HTTP or HTTPS:
-    no download can fetch one.
+    Raises ValueError, naming the cause, for a URL that is not HTTP or HTTPS,
+    that names no host (``https://:443/x``), whose port is not a number from
+    0 to 65535 (``http://host:99999/x``) or whose host cannot be read
+    (``http://[::1/x``): no request can fetch one.
     """
 
     from urllib.parse import urlsplit
@@ -187,7 +189,7 @@ def http_url(url: str) -> str:
     try:
         parsed = urlsplit(url)
     except ValueError as exc:
-        raise ValueError(f"Invalid URL: {exc}") from exc
+        raise ValueError(f"Invalid URL: its host cannot be read ({exc})") from exc
     scheme = parsed.scheme
     # urlsplit also takes off control characters before the scheme; a URL
     # that held one is refused rather than recorded with it.
@@ -197,6 +199,14 @@ def http_url(url: str) -> str:
         or not parsed.netloc
     ):
         raise ValueError("Invalid URL: only HTTP and HTTPS URLs are supported")
+    if not parsed.hostname:
+        raise ValueError("Invalid URL: it names no host")
+    try:
+        _ = parsed.port  # raises for a port that is not a number in 0-65535
+    except ValueError as exc:
+        raise ValueError(
+            "Invalid URL: its port is not a number from 0 to 65535"
+        ) from exc
     return scheme + url[len(scheme) :]
 
 

@@ -102,9 +102,13 @@ EXPECTED_FAILURES = (
 def no_retry_passes(exc: BaseException) -> bool:
     """Whether a failure is one no retry can get past: the server's certificate
     failing verification (self-signed, expired, another host's, signed by an
-    unknown CA). The download then fails at once, not after its retries."""
+    unknown CA), or a URL no request can be made to (aiohttp's ``InvalidURL``:
+    no host, a port past 65535, as a redirect may give). The download then
+    fails at once, not after its retries."""
 
-    return isinstance(exc, aiohttp.ClientConnectorCertificateError)
+    return isinstance(
+        exc, (aiohttp.ClientConnectorCertificateError, aiohttp.InvalidURL)
+    )
 
 
 def attempts_text(count: int) -> str:
@@ -129,8 +133,21 @@ def describe_failure(exc: BaseException) -> str:
     (``Cannot connect to host 127.0.0.1:1 ssl:default [Connect call failed
     ('127.0.0.1', 1)]``), even for a plain http URL. Its host, port and cause
     are kept and the TLS setting left out; a TLS failure keeps aiohttp's text.
-    A cause with no text is named, never left blank.
+    A cause with no text is named, never left blank: aiohttp's text for a
+    redirect loop is ``0, message='', url=...`` and for a URL it cannot read
+    only the URL.
     """
+
+    if isinstance(exc, aiohttp.TooManyRedirects):
+        return (
+            f"Too many redirects: {len(exc.history)} from "
+            f"{exc.request_info.real_url} (is it a redirect loop?)"
+        )
+
+    if isinstance(exc, aiohttp.InvalidURL):
+        # yarl's reason, where aiohttp kept it (its description from 3.10).
+        cause = getattr(exc, "description", None) or exc.__cause__ or ""
+        return f"Invalid URL: {exc.url}" + (f" ({cause})" if cause else "")
 
     if isinstance(exc, aiohttp.ClientConnectorError) and not isinstance(
         exc, aiohttp.ClientSSLError

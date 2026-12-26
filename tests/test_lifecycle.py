@@ -544,6 +544,58 @@ class TestServiceShutdown:
         # should have released it
 
 
+class TestServiceProcess:
+    """The service's process: a SIGTERM stops it, it uses no CPU while idle,
+    and a start that times out leaves none running (#124, from upstream's
+    shutdown tests)."""
+
+    @staticmethod
+    def _pid(lifecycle: ServiceLifecycle) -> int:
+        return int(lifecycle.get_pid_path().read_text())
+
+    @staticmethod
+    def _cpu_ticks(pid: int) -> int:
+        """The process's user and system CPU time, in clock ticks."""
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+
+    def test_a_sigterm_stops_it(self, tmp_path: Path) -> None:
+        import signal
+
+        lifecycle = ServiceLifecycle(str(tmp_path))
+        success, error = lifecycle.start_detached_service(socket_timeout=START_WAIT)
+        assert success, error
+
+        os.kill(self._pid(lifecycle), signal.SIGTERM)
+
+        assert wait_for(lambda: not lifecycle.is_service_running(), timeout=10.0)
+
+    def test_an_idle_service_uses_no_cpu(self, tmp_path: Path) -> None:
+        """Upstream's service once spun in a busy loop once started."""
+        lifecycle = ServiceLifecycle(str(tmp_path))
+        success, error = lifecycle.start_detached_service(socket_timeout=START_WAIT)
+        assert success, error
+        pid = self._pid(lifecycle)
+        time.sleep(1.0)  # past its start
+
+        before = self._cpu_ticks(pid)
+        time.sleep(2.0)
+        used = self._cpu_ticks(pid) - before
+
+        assert used <= 4, f"{used} clock ticks of CPU in 2 s idle"
+
+    def test_a_start_that_times_out_leaves_no_service(
+        self, tmp_path: Path, stop_test_services: str
+    ) -> None:
+        success, error = ServiceLifecycle(str(tmp_path)).start_detached_service(
+            socket_timeout=0.01
+        )
+
+        assert not success
+        assert error.startswith("Service failed to start within timeout"), error
+        assert marked_services(stop_test_services) == []
+
+
 class TestServiceRestart:
     """Tests for service restart after shutdown."""
 

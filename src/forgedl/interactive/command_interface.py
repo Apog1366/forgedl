@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 
 from prompt_toolkit.buffer import Buffer
 
@@ -165,6 +166,22 @@ def _is_bare_url(text: str) -> bool:
     return t.startswith(BARE_URL_PREFIXES) and " " not in t
 
 
+def is_file_input(text: str) -> bool:
+    """Whether ``text`` is read as the path of a file of URLs, as ``-i`` reads.
+
+    A bare URL is never one. Any other text is when it names a file (``~``
+    expanded), or looks like a path: it holds a ``/`` or a ``\\``, or ends in
+    ``.txt``. So ``urls.txt`` typed alone downloads the URLs in it, and
+    ``download urls.txt`` does as ``download -i urls.txt``.
+    """
+    t = text.strip()
+    if not t or _is_bare_url(t):
+        return False
+    if Path(t).expanduser().is_file():
+        return True
+    return "/" in t or "\\" in t or t.endswith(".txt")
+
+
 def _longest_common_prefix(matches: list[str]) -> str:
     if not matches:
         return ""
@@ -282,6 +299,10 @@ class CommandInterface:
         parts = raw.split(None, 1)
         cmd = parts[0].lower()
         cmd = ALIASES.get(cmd, cmd)
+        if cmd not in COMMANDS and is_file_input(raw):
+            # No command: the path of a file of URLs, typed alone (a path
+            # with spaces in it is one argument).
+            return ParsedCommand(raw=raw, command="download", args=[raw])
         args = parts[1].split() if len(parts) > 1 else []
         return ParsedCommand(raw=text.strip(), command=cmd, args=args)
 

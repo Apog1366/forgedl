@@ -722,6 +722,29 @@ def test_recovery_persistence(tmp_path: Path) -> None:
     database2.close()
 
 
+def test_recovery_pauses_a_download_left_pending(tmp_path: Path) -> None:
+    """#140: a download that waited for its turn when the service ended
+    without a stop is left pending, with no task to start it; the next start
+    pauses it, as one left downloading, so resume takes it."""
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+    waiting = make_download(1)
+    waiting.status = DownloadStatus.PENDING
+    waiting.chunks = [
+        make_chunk(download_id=1, chunk_id=1, start_byte=0, end_byte=1024)
+    ]
+    database.add_download(waiting)
+
+    recovered = database.recover_interrupted_downloads()
+
+    assert [d.id for d in recovered] == [1]
+    record = database.get_download(1)
+    assert record.status == DownloadStatus.PAUSED
+    assert record.chunks[0].status == ChunkStatus.PENDING
+    assert database.recover_interrupted_downloads() == []
+    database.close()
+
+
 def test_held_destinations_are_those_of_downloads_that_may_still_write(
     tmp_path: Path,
 ) -> None:

@@ -71,6 +71,7 @@ from .command_interface import (
     CommandExecutorProtocol,
     CommandInterface,
     ParsedCommand,
+    is_file_input,
 )
 from .producer import ServiceProducer
 
@@ -231,21 +232,32 @@ class CommandExecutor(CommandExecutorProtocol):
             positional.append(a)
             i += 1
 
+        # A file of URLs: -i's, or each argument that is a path, not a URL
+        # (is_file_input). Every file is read before any download is sent.
         if input_file:
+            items = [input_file]
+        elif positional:
+            items = positional
+        else:
+            return _text_rich("[red]No URL provided.[/]", "red")
+        urls: list[str] = []
+        files: list[str] = []
+        for item in items:
+            if not input_file and not is_file_input(item):
+                urls.append(item)
+                continue
             try:
-                urls = read_url_file(Path(input_file))
+                read = read_url_file(Path(item))
             except (OSError, ValueError) as exc:
                 return _text_rich(
                     f"[red]Error reading URL file:[/] {escape(str(exc))}", "red"
                 )
-            if not urls:
-                return _text_rich(f"[red]No valid URLs in:[/] {escape(input_file)}", "red")
-            source = f" from {escape(input_file)}"
-        elif positional:
-            urls = positional
-            source = ""
-        else:
-            return _text_rich("[red]No URL provided.[/]", "red")
+            if not read:
+                return _text_rich(f"[red]No valid URLs in:[/] {escape(item)}", "red")
+            urls.extend(read)
+            files.append(item)
+        # The file is named when it is all that was given.
+        source = f" from {escape(items[0])}" if files == items and len(items) == 1 else ""
 
         # Unless -o names an absolute path, each file is saved in the folder the
         # app runs in: one deleted under it names none, which is said once and
@@ -498,7 +510,7 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str | None, str, str], ...]], ...] 
             (
                 "download",
                 "download -i FILE",
-                "Batch-add downloads from a .txt URL file",
+                "Batch-add from a URL file (or type its path)",
             ),
             ("pause", "pause <ID>", "Pause a download"),
             ("resume", "resume <ID>", "Resume a paused download"),

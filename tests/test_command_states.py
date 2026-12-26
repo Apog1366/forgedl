@@ -44,7 +44,8 @@ ALLOWED = {
 }
 TARGET = {
     C.PAUSE: S.PAUSED,
-    C.RESUME: S.DOWNLOADING,
+    # Pending until the downloader starts it, as an added one (#140).
+    C.RESUME: S.PENDING,
     C.CANCEL: S.CANCELLED,
     C.RETRY: S.PENDING,
 }
@@ -353,7 +354,8 @@ async def test_resume_starts_a_paused_running_download_again(service) -> None:
     await asyncio.sleep(0)
 
     assert reply == {"status": "resumed"}
-    assert service.record().status == S.DOWNLOADING
+    # Pending until the downloader records it downloading, as a retry (#140).
+    assert service.record().status == S.PENDING
     assert not service.service.download_tasks[1].done()
     assert service.downloader.started == [1, 1]
 

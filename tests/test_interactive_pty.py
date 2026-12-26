@@ -813,3 +813,136 @@ class TestInteractivePTY:
         finally:
             session.send_ctrl_c()
             session.close()
+
+    def test_a_typed_file_path_downloads_its_urls(
+        self, started_service, runtime_env, nowhere, tmp_path
+    ):
+        """The path of a file of URLs, typed alone, adds a download of each
+        (#124, from upstream)."""
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text(f"{nowhere}/one.zip\n{nowhere}/two.zip\n")
+        session = self._start_session(runtime_env)
+        try:
+            session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
+            session.send_line(str(url_file))
+            output = session.wait_for("Added 2 download(s)", timeout=10.0)
+            assert "Added 2 download(s)" in output
+        finally:
+            session.send_ctrl_c()
+            session.close()
+
+
+class TestUrlFileInput:
+    """A file of URLs given by its path, not with ``-i`` (#124, from upstream):
+    typed alone, or as ``download``'s argument."""
+
+    @staticmethod
+    def _executor():
+        """The app's executor, and the ADD_DOWNLOAD requests it sends."""
+        import forgedl.api as api
+        from forgedl.interactive.app import CommandExecutor
+
+        sent: list[dict] = []
+
+        async def send(method: str, params: dict):
+            assert method == "ADD_DOWNLOAD", method
+            sent.append(params)
+            return True, {"download_id": len(sent), "status": "pending"}, None
+
+        class Producer:
+            pass
+
+        Producer.api = api.AsyncServiceAPI(send)
+        return CommandExecutor(Producer()), sent
+
+    @staticmethod
+    def _shown(result) -> str:
+        """The executor's reply as the app shows it: its markup read."""
+        from rich.text import Text
+
+        return Text.from_markup(result.plain).plain
+
+    @staticmethod
+    def _parse(text: str):
+        from forgedl.interactive.command_interface import CommandInterface
+
+        interface = CommandInterface()
+        return interface, interface.parse(text)
+
+    @pytest.mark.parametrize("folder", ["", "dir with space"])
+    def test_a_typed_file_path_is_a_download(self, tmp_path, folder):
+        url_file = tmp_path / folder / "urls.txt"
+        url_file.parent.mkdir(exist_ok=True)
+        url_file.write_text("https://example.com/a\n")
+
+        interface, parsed = self._parse(str(url_file))
+
+        assert parsed.command == "download"
+        assert parsed.args == [str(url_file)]
+        assert interface.validate(parsed) is None
+
+    def test_a_missing_txt_file_is_read_as_a_file_too(self):
+        _, parsed = self._parse("missing.txt")
+        assert (parsed.command, parsed.args) == ("download", ["missing.txt"])
+
+    def test_an_unknown_word_is_still_an_unknown_command(self):
+        interface, parsed = self._parse("config")
+        assert parsed.command == "config"
+        assert interface.validate(parsed).startswith("Unknown command")
+
+    @pytest.mark.parametrize("typed", ["{file}", "download {file}", "download -i {file}"])
+    async def test_each_url_in_the_file_is_added(self, tmp_path, monkeypatch, typed):
+        monkeypatch.chdir(tmp_path)
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text(
+            "https://example.com/a\nhttps://example.com/b\n\n# a comment\n"
+        )
+        executor, sent = self._executor()
+        interface, parsed = self._parse(typed.format(file=url_file))
+
+        result = await executor.execute(parsed, interface)
+
+        assert [params["url"] for params in sent] == [
+            "https://example.com/a",
+            "https://example.com/b",
+        ]
+        assert self._shown(result) == f"Added 2 download(s) from {url_file}."
+
+    async def test_urls_and_a_file_together(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text("https://example.com/b\n")
+        executor, sent = self._executor()
+        interface, parsed = self._parse(
+            f"download https://example.com/a {url_file}"
+        )
+
+        result = await executor.execute(parsed, interface)
+
+        assert [params["url"] for params in sent] == [
+            "https://example.com/a",
+            "https://example.com/b",
+        ]
+        assert self._shown(result) == "Added 2 download(s)."
+
+    @pytest.mark.parametrize(
+        ("contents", "error"),
+        [
+            (None, "Error reading URL file: Cannot read input file"),
+            ("https://example.com/a\nnotaurl\n", "Invalid URL on line(s): 2"),
+        ],
+        ids=["missing", "a-bad-line"],
+    )
+    async def test_a_file_that_cannot_be_read_sends_nothing(
+        self, tmp_path, contents, error
+    ):
+        url_file = tmp_path / "urls.txt"
+        if contents is not None:
+            url_file.write_text(contents)
+        executor, sent = self._executor()
+        interface, parsed = self._parse(str(url_file))
+
+        result = await executor.execute(parsed, interface)
+
+        assert error in self._shown(result)
+        assert sent == []

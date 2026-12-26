@@ -261,7 +261,13 @@ def main() -> None:
         except OSError as e:
             logger.warning("Could not release the service's lock: %s", e)
 
-        loop.run_until_complete(loop.shutdown_asyncgens())
+        # A finalizer that hangs cannot keep the process from exiting.
+        try:
+            loop.run_until_complete(
+                asyncio.wait_for(loop.shutdown_asyncgens(), timeout=5.0)
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Asynchronous generators did not close in 5 s")
         loop.close()
 
     if failed:

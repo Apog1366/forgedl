@@ -935,3 +935,63 @@ async def test_persistent_resume_no_validators(http_server):
         assert sorted(data_chunk_requests) == sorted(expected_ranges)
 
         database.close()
+
+
+# ---------------------------------------------------------------------------
+# Phase 8: controlled local HTTP server fixture (Range requests, recorded)
+# ---------------------------------------------------------------------------
+class ControlledState:
+    """Payload plus record of Range request headers."""
+
+    def __init__(self, payload: bytes):
+        self.payload = payload
+        self.range_requests: list[str] = []
+
+
+async def test_controlled_http_server_range_request():
+    """The controlled server serves a Range request (206) and records it."""
+    import re
+
+    payload = b"0123456789abcdefghijklmnopqrstuvwxyz"[:40]
+    state = ControlledState(payload)
+
+    async def handle_get(request: web.Request) -> web.Response:
+        range_header = request.headers.get("Range")
+        if range_header:
+            state.range_requests.append(range_header)
+            match = re.match(r"bytes=(\d+)-(\d+)", range_header)
+            start = int(match.group(1))
+            end = int(match.group(2))
+            return web.Response(
+                status=206,
+                body=state.payload[start:end + 1],
+                headers={"Content-Range": f"bytes {start}-{end}/{len(state.payload)}"},
+            )
+        return web.Response(body=state.payload, status=200)
+
+    app = web.Application()
+    app.router.add_get("/file", handle_get)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        import aiohttp
+
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"{base_url}/file", headers={"Range": "bytes=0-4"}
+            ) as resp:
+                assert resp.status == 206
+                text = await resp.text()
+                assert text == "01234"
+                assert resp.headers["Content-Range"] == f"bytes 0-4/{len(payload)}"
+                assert resp.headers["Content-Length"] == "5"
+    finally:
+        await runner.cleanup()
+
+    assert state.range_requests == ["bytes=0-4"]

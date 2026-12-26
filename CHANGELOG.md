@@ -26,6 +26,15 @@ is made.
   a right-click "Download with ForgeDL", a switch for the browser's own downloads, a
   popup with Pause and Resume, the site's login passed after a one-time yes and kept
   in memory only, and each release signed for Firefox by CI (#22).
+- Upstream's `master` is merged into this fork, as of c7dcf04 (25 Dec 2026); where
+  upstream's changes conflict with this fork's work, this fork's is kept (#124). From
+  upstream:
+  - At most `max_concurrent_files` downloads run at once; the others wait their turn,
+    pending. A pause or a cancel takes one out of the line, a raised limit starts
+    those that wait, and a stop leaves them paused, never started.
+  - The interactive app downloads the URLs of a file whose path is typed alone or
+    given to `download`, as `download -i` does.
+  - `CONTRIBUTING.md`, and upstream's description of the package.
 
 ### Changed
 
@@ -47,6 +56,15 @@ is made.
 ### Removed
 
 - The legacy dashboard; one IPC client is left, in `forgedl.service` (#3).
+- Of upstream's `master`, these are not merged, as they conflict with this fork's
+  work (#124): its web interface (`frontend/`, `src/forgedl/web/`), built on the
+  event broadcast the typed stream replaced and serving an unauthenticated port; the
+  legacy dashboard, again, and its speed fixes; its speed and progress pipeline, its
+  pause and task bookkeeping, its threaded verify and database lock, and its
+  verification of every download as it completes; its `default_download_directory`
+  (a download without `-o` saves in the command's folder, #37); and
+  `DECISIONS.md`, `KNOWN_ISSUES.md` and `HOME_INVESTIGATION/`, about a design neither
+  tree has now.
 
 ### Fixed
 
@@ -493,6 +511,11 @@ is made.
   `forgedl.browser.RELEASES_URL` (#123).
 - The wheel and the sdist ship the licence text they declare: upstream's `LICENSE`
   and `NOTICE`, listed in `license-files` (#124).
+- From upstream's `master` (#124): a `SET_CONFIG` in a running service no longer
+  fails with an internal error, and applies a new `max_http_requests` at once; the
+  service refuses an `ADD_DOWNLOAD` of a URL that is not HTTP or HTTPS, for every
+  client, and records nothing; and its process exits even when an asynchronous
+  generator does not close.
 - A server certificate that fails verification (self-signed, expired, another host's,
   signed by an unknown CA) fails the download at its first attempt, as
   `Download failed after 1 attempt: ... CERTIFICATE_VERIFY_FAILED ...`, instead of
@@ -519,5 +542,15 @@ is made.
   timeout`: their start waited 5 s for the new service, then killed it, and starts
   took up to 4.8 s at a load of 16 to 19 on 20 CPUs. They now wait 10 s, as
   `service start` does (#135).
+- `resume` and `resume --all` record a download pending until it starts, as `download`
+  and `retry` do, so one that waits for its turn (`max_concurrent_files`) shows
+  pending in `list`, `info` and the app: `resume --all` of nine paused downloads with
+  the limit at 4 showed all nine downloading, five of them moving no byte. A download
+  a crash (`kill -9`) left pending is paused by the service's next start, as one it
+  left downloading; it stayed pending with nothing to start it (#140).
+- A download that waits for its turn (`max_concurrent_files`) takes the service's
+  settings as it starts, not as it was added: after a `SET_CONFIG` that changed
+  `max_http_requests`, it failed as it started with `HTTP concurrency limit changed
+  from 2 to 8` (#140).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

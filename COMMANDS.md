@@ -114,6 +114,9 @@ forgedl download https://example.com/file.zip --watch
   it would get without `--output`: `-o ~/Downloads` saves `~/Downloads/file.zip`, and
   the `Submitted` line, `list` and `info` name that file. A file of that name already
   in the folder is treated as above (#54).
+- At most `max_concurrent_files` downloads run at once (4 by default, `config.toml`).
+  One added past it is `pending` until a running one ends, in the order they came;
+  `pause` and `cancel` take it out of the line (#124).
 
 With `--watch` (`-w`), Ctrl+C stops watching and the downloads go on in the
 background. If the service closes the connection, the watch stops and says so; when a
@@ -200,9 +203,13 @@ An ID with no download prints `Download ID 7 not found.` and exits 1.
 | Command | Accepts a download that is | Puts it in |
 |---------|----------------------------|------------|
 | `pause` | pending, downloading | paused |
-| `resume` | paused | downloading |
+| `resume` | paused | pending |
 | `cancel` | pending, downloading, paused | cancelled |
 | `retry` | failed, cancelled | pending |
+
+A resumed or retried download is pending, as an added one, until it starts: then it
+is downloading. It starts at once, or with `max_concurrent_files` downloads running,
+once one of them ends (#140).
 
 A command given a download in another state is refused and changes nothing: the
 command prints the service's error, naming the state, and exits 1.
@@ -270,7 +277,9 @@ Pause a download that is pending or downloading. Its chunk files are kept, and
 `resume` goes on from them.
 
 - `-a`, `--all`: pause every download that is downloading, as `pause` pauses one: its
-  transfer stops and it is counted under Paused. It leaves a pending one to start.
+  transfer stops and it is counted under Paused. It leaves a pending one to start,
+  among them those that wait for their turn (`max_concurrent_files`): they start as
+  the paused ones free their places. `pause ID` pauses one that waits.
 - `-y`, `--yes`: with `--all`, act without asking (see [the `--all` forms](#the---all-forms)).
 
 ### `forgedl resume`
@@ -284,6 +293,11 @@ goes on after the bytes it kept, when the server's file has not changed (see
 [ARCHITECTURE.md](ARCHITECTURE.md#55-resuming-a-download)). A download paused in one
 stream from a server with no byte ranges and no ETag or Last-Modified starts over, as
 `retry` starts it: its partial file is written over once the server sends the file.
+
+A resumed download is `pending` until it starts, then `downloading`. With
+`max_concurrent_files` downloads running, it waits its turn pending, as an added one
+does: `resume --all` of nine downloads with the limit at 4 shows 4 downloading and 5
+pending (#140).
 
 A download whose destination another pending, downloading or paused download saves to
 is not resumed: `Cannot resume: PATH is already the destination of download 4
@@ -521,7 +535,8 @@ Ask the service to stop, and wait for it to go.
   service's wait, never lengthen it: `forgedl service stop -t 0` stops a service
   that a `service stop -t 30` still waits on at once.
 
-While the service waits it starts no download: `download`, `resume`, `retry` and
+A download that waits for its turn (`max_concurrent_files`) is paused at once, never
+started. While the service waits it starts no download: `download`, `resume`, `retry` and
 their `--all` forms are refused with `The service is stopping and starts no download;
 try again once it has stopped`. `pause` and `cancel` still work.
 

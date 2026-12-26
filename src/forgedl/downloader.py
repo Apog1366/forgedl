@@ -191,6 +191,24 @@ class DownloadManager:
                 f"{self._http_semaphore_limit} to {max_requests}"
             )
 
+    def set_http_limit(self, max_requests: int) -> None:
+        """Change the limit on HTTP requests at once to ``max_requests``.
+
+        The service calls it when a SET_CONFIG changes ``max_http_requests``.
+        A semaphore made already is replaced with one of the new limit: the
+        requests after the change wait on it, and the downloads that follow
+        no longer find a limit other than their config's
+        (:meth:`_ensure_http_semaphore`).
+        """
+        if max_requests is None or max_requests <= 0:
+            raise ValueError("max_http_requests must be positive")
+        if (
+            self._http_semaphore is not None
+            and self._http_semaphore_limit != max_requests
+        ):
+            self._http_semaphore = asyncio.Semaphore(max_requests)
+            self._http_semaphore_limit = max_requests
+
     @staticmethod
     def _validate_config(config: DownloadConfig) -> None:
         """Validate download configuration."""

@@ -3,10 +3,14 @@
 This module provides the core service functionality for handling
 download operations, progress broadcasting, and state management.
 
-Configuration Semantics:
+Configuration Semantics (a new download is one that starts: a download that
+waits for its turn takes the settings of when it gets it, #140):
 - chunk_size, min_file_size, min_chunk_size: Apply immediately to new downloads
-- max_concurrent_files, max_concurrent_chunks_per_file: Apply to new downloads
-- max_http_requests, timeout: Apply immediately to new downloads
+- max_concurrent_files: The downloads that run at once (:mod:`.slots`); a raised
+  limit starts the downloads that wait at once
+- max_concurrent_chunks_per_file: Applies to new downloads
+- max_http_requests: The HTTP requests at once, applied at once
+- timeout: Applies immediately to new downloads
 - retry_attempts, retry_backoff_base, retry_backoff_max: Apply to new downloads
 - max_redirects: Apply immediately to new downloads
 - bandwidth_limit: Apply to new downloads, requires service restart to affect
@@ -47,6 +51,7 @@ from ..utils import (
     filename_from_url,
     get_database_path,
     get_next_download_id,
+    is_http_url,
     unique_path,
 )
 from .coalescer import ProgressCoalescer
@@ -61,6 +66,7 @@ from .events import (
     Stopping,
 )
 from .lifecycle import SHUTDOWN_TIMEOUT, ServiceLifecycle
+from .slots import DownloadSlots
 from .stream import EventStream
 from .telemetry import ChunkTelemetry, TelemetryCollector
 
@@ -169,6 +175,12 @@ class DownloadService:
 
         # Configuration
         self.config: DownloadConfig | None = None
+
+        # The limit on downloads at once, the config's max_concurrent_files:
+        # each download's task holds a slot while it runs (_run_download).
+        self.download_slots = DownloadSlots(
+            lambda: (self.config or DownloadConfig()).max_concurrent_files
+        )
 
         # Running flag: False once a stop began, while it waits for the running
         # downloads until ``stop_deadline``; no download starts then
@@ -662,10 +674,7 @@ class DownloadService:
 
     # -- a download's task -------------------------------------------------------
     def _start_task(
-        self,
-        download: Download,
-        config: DownloadConfig,
-        owns_partial_file: bool = False,
+        self, download: Download, owns_partial_file: bool = False
     ) -> asyncio.Task:
         """Run ``download`` in a task of its own, held in :attr:`download_tasks`
         until it ends (``owns_partial_file``: as the downloader's, the file at
@@ -675,9 +684,7 @@ class DownloadService:
         the same turn of the loop as the retry or resume that started it)
         never enters :meth:`_run_download`, so its ``finally`` never drops
         it; its done callback does (#69)."""
-        task = asyncio.create_task(
-            self._run_download(download, config, owns_partial_file)
-        )
+        task = asyncio.create_task(self._run_download(download, owns_partial_file))
         self.download_tasks[download.id] = task
         task.add_done_callback(lambda ended: self._forget_task(download.id, ended))
         return task
@@ -695,20 +702,25 @@ class DownloadService:
         return self.download_tasks.get(download_id) is asyncio.current_task()
 
     async def _run_download(
-        self,
-        download: Download,
-        config: DownloadConfig,
-        owns_partial_file: bool = False,
+        self, download: Download, owns_partial_file: bool = False
     ) -> None:
-        """Download ``download`` in its task, and record how the task ended:
-        stopped (:meth:`_record_stopped`) or failed."""
+        """Download ``download`` in its task, once a slot is free
+        (:attr:`download_slots`), and record how the task ended: stopped
+        (:meth:`_record_stopped`) or failed. A task stopped while it waits for
+        a slot is recorded as one stopped while it runs.
+
+        The download takes the service's settings as it starts, not as it was
+        given: a SET_CONFIG while it waited changed them, and a
+        ``max_http_requests`` other than the downloader's limit failed it as
+        it started (``HTTP concurrency limit changed from 2 to 8``, #140)."""
         try:
-            await self.download_manager.download(
-                download,
-                config,
-                self._sites.get(download.id),
-                owns_partial_file=owns_partial_file,
-            )
+            async with self.download_slots:
+                await self.download_manager.download(
+                    download,
+                    self.config or DownloadConfig(),
+                    self._sites.get(download.id),
+                    owns_partial_file=owns_partial_file,
+                )
         except asyncio.CancelledError:
             if self.database and self._holds_current_task(download.id):
                 self._record_stopped(download)
@@ -771,7 +783,8 @@ class DownloadService:
         first free numbered name (``setup (1).bin``), and the reply's
         ``note`` says so.
 
-        While a stop waits it is refused (503, :meth:`_stopping`).
+        A URL that is not HTTP or HTTPS is refused (400). While a stop waits
+        it is refused (503, :meth:`_stopping`).
         """
         refused = self._stopping()
         if refused is not None:
@@ -780,6 +793,15 @@ class DownloadService:
         url = params.get("url")
         if not url:
             return {"error": {"code": 400, "message": "Missing URL"}}
+        # Checked here as the CLI checks it, for every client: a URL the
+        # downloader cannot fetch is refused, and no record is made of it.
+        if not isinstance(url, str) or not is_http_url(url):
+            return {
+                "error": {
+                    "code": 400,
+                    "message": "Invalid URL: only HTTP and HTTPS URLs are supported",
+                }
+            }
 
         site, refused = self._site(params)
         if refused is not None:
@@ -829,7 +851,7 @@ class DownloadService:
         if site is not None:
             self._sites[download.id] = site
 
-        self._start_task(download, self.config or DownloadConfig())
+        self._start_task(download)
         self._publish_download(EventType.ADDED, download.id)
 
         reply = {
@@ -924,6 +946,10 @@ class DownloadService:
     def resume_download(self, params: dict) -> dict:
         """Handle RESUME_DOWNLOAD request: start a paused download again.
 
+        It is recorded pending, as an added one, and the downloader records it
+        downloading as it starts: at once with a slot free, else once one is
+        (:attr:`download_slots`, #140).
+
         A ``site`` (as :meth:`add_download`) replaces the one the download
         had; without one it resumes with the one it had, if the service
         still holds it. While a stop waits it is refused (503).
@@ -946,9 +972,7 @@ class DownloadService:
         # A download paused in one stream with no ETag or Last-Modified keeps
         # its own partial file at its destination, which it starts over (#69).
         _, own = _unresumable_file(download)
-        self._start_task(
-            download, self.config or DownloadConfig(), owns_partial_file=own
-        )
+        self._start_task(download, owns_partial_file=own)
 
         download.status = DOWNLOAD_COMMANDS[DownloadCommand.RESUME].target
         self.database.update_download(download)
@@ -1022,9 +1046,7 @@ class DownloadService:
         if site is not None:
             self._sites[download.id] = site
 
-        self._start_task(
-            download, self.config or DownloadConfig(), owns_partial_file=own
-        )
+        self._start_task(download, owns_partial_file=own)
         self._telemetry_collector.remove_download(download.id)
         self._publish_download(EventType.RESUMED, download.id)
 
@@ -1104,6 +1126,8 @@ class DownloadService:
 
         self._apply_progress_interval(new_config)
         self.config = new_config
+        # A raised max_concurrent_files starts the downloads that wait.
+        self.download_slots.wake()
 
         return {"status": "updated", "config": self._config_to_dict(new_config)}
 
@@ -1226,6 +1250,9 @@ class DownloadService:
 
         self.stop_deadline = deadline
         self.running = False
+        # No download starts while the stop waits: those that wait for a slot
+        # are stopped now, and left paused as the others the stop ends.
+        self.download_slots.close()
         # The app's header says STOPPING, as service status does, while the
         # service refuses to start a download.
         self.stream.publish(EventType.STOPPING, Stopping())
@@ -1623,9 +1650,7 @@ class DownloadService:
                 _clear_verification(download)
                 self.database.update_download(download)
 
-                self._start_task(
-                    download, self.config or DownloadConfig(), owns_partial_file=own
-                )
+                self._start_task(download, owns_partial_file=own)
                 self._telemetry_collector.remove_download(download.id)
                 self._publish_download(EventType.RESUMED, download.id)
 
@@ -1657,8 +1682,10 @@ class DownloadService:
     def bulk_resume_downloads(self, params: dict) -> dict:
         """Handle BULK_RESUME_DOWNLOADS request.
 
-        Resume all eligible PAUSED downloads that have valid resume state.
-        While a stop waits it is refused (503).
+        Resume all eligible PAUSED downloads that have valid resume state,
+        each recorded pending until it starts, as :meth:`resume_download`
+        records one: past ``max_concurrent_files`` the others wait their turn
+        (#140). While a stop waits it is refused (503).
         """
         refused = self._stopping()
         if refused is not None:
@@ -1719,9 +1746,7 @@ class DownloadService:
             # Try to schedule resume; its own partial file, as resume_download.
             try:
                 _, own = _unresumable_file(download)
-                self._start_task(
-                    download, self.config or DownloadConfig(), owns_partial_file=own
-                )
+                self._start_task(download, owns_partial_file=own)
 
                 download.status = DOWNLOAD_COMMANDS[DownloadCommand.RESUME].target
                 self.database.update_download(download)

@@ -655,24 +655,32 @@ class DownloadDatabase:
         connection.commit()
 
     def recover_interrupted_downloads(self) -> list[Download]:
-        """Recover downloads left in DOWNLOADING or VERIFYING state.
+        """Recover downloads left in PENDING, DOWNLOADING or VERIFYING state.
 
-        Converts downloads and their chunks left in DOWNLOADING or VERIFYING
-        state to PAUSED. Returns the recovered download records with their
-        chunk data.
+        Converts downloads left in PENDING, DOWNLOADING or VERIFYING state,
+        and their chunks left in DOWNLOADING or VERIFYING state, to PAUSED. A
+        pending one waited for its turn (``max_concurrent_files``) when the
+        service ended without a stop, which leaves those paused; no task holds
+        it now, and only a resume would start it (#140). Returns the recovered
+        download records with their chunk data.
         """
         connection = self._get_connection()
 
         try:
             connection.execute("BEGIN TRANSACTION")
 
-            # First, select the IDs of downloads currently in DOWNLOADING or VERIFYING state
+            # First, select the IDs of downloads currently in PENDING,
+            # DOWNLOADING or VERIFYING state
             download_rows = connection.execute(
                 """
                 SELECT id FROM downloads
-                WHERE status IN (?, ?)
+                WHERE status IN (?, ?, ?)
                 """,
-                (DownloadStatus.DOWNLOADING.value, DownloadStatus.VERIFYING.value),
+                (
+                    DownloadStatus.PENDING.value,
+                    DownloadStatus.DOWNLOADING.value,
+                    DownloadStatus.VERIFYING.value,
+                ),
             ).fetchall()
 
             download_ids = [row["id"] for row in download_rows]
@@ -681,7 +689,7 @@ class DownloadDatabase:
                 connection.commit()
                 return []
 
-            # Update downloads in DOWNLOADING or VERIFYING state to PAUSED
+            # Update those downloads to PAUSED
             connection.execute(
                 """
                 UPDATE downloads

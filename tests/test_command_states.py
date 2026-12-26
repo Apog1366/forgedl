@@ -606,10 +606,11 @@ async def test_a_resume_tells_the_downloader_whether_the_file_is_its_own(
 
 # -- every download (--all) --------------------------------------------------
 
-# The downloads each --all takes, as before #15: pause takes the downloading
-# ones only, of the two states the table lets pause.
+# The downloads each --all takes: every one its command's table allows. pause
+# took the downloading ones only, and left a pending one, waiting for its turn
+# (max_concurrent_files), to start (#143).
 BULK = {
-    "bulk_pause_downloads": (C.PAUSE, {S.DOWNLOADING}),
+    "bulk_pause_downloads": (C.PAUSE, {S.PENDING, S.DOWNLOADING}),
     "bulk_resume_downloads": (C.RESUME, {S.PAUSED}),
     "bulk_retry_downloads": (C.RETRY, {S.FAILED, S.CANCELLED}),
 }

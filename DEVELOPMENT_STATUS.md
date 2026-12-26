@@ -106,7 +106,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
   A cancel or pause handled in the same turn of the loop as the retry or resume it
   follows leaves no download counted as active (#69).
 - `pause --all` pauses every running download as `pause` pauses one, and counts each
-  under Paused; `resume --all` resumes them (#45).
+  under Paused; `resume --all` resumes them (#45). It pauses the pending ones too,
+  those that wait for their turn (`max_concurrent_files`) among them, so none starts
+  after it; `resume --all` then runs them within the limit again (#143).
 - At most `max_concurrent_files` downloads run at once (4 by default); the others
   wait, pending, in the order they came. A pause or a cancel takes one out of the
   line, a `SET_CONFIG` that raises the limit starts those that wait, and a stop
@@ -267,9 +269,6 @@ None.
 
 These have no issue yet:
 
-- `pause --all` pauses only the downloading downloads (#15), so the pending ones that
-  wait for their turn (`max_concurrent_files`, #124) start as the paused ones free
-  their places: with more downloads than the limit, downloads still run after it.
 - `bandwidth_limit` limits only a download in one stream; a download in chunks is not
   limited. `min_file_size` and `max_redirects` are not used.
 - The app's `flush` counts only the completed records, where `forgedl flush` deletes

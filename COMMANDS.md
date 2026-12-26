@@ -22,7 +22,7 @@ exits. This page lists every command and option that `forgedl --help` and
 | [`list`](#forgedl-list) | Show every download record |
 | [`info`](#forgedl-info) | Show one download in detail |
 | [`flush`](#forgedl-flush) | Delete download records (not the files) |
-| [`pause`](#forgedl-pause) | Pause a pending or downloading download, or every downloading one |
+| [`pause`](#forgedl-pause) | Pause a pending or downloading download, or every one |
 | [`resume`](#forgedl-resume) | Resume a paused download, or every paused one |
 | [`cancel`](#forgedl-cancel) | Cancel a pending, downloading or paused download |
 | [`retry`](#forgedl-retry) | Start a failed or cancelled download again, or every one |
@@ -233,7 +233,7 @@ description and a question, and acts only on a yes; the downloads are not listed
 
 ```
 $ forgedl pause --all
-This will pause all actively downloading downloads.
+This will pause all pending and downloading downloads.
 Pause them? [y/N]: n
 Nothing was done.
 ```
@@ -276,10 +276,11 @@ forgedl pause [OPTIONS] [DOWNLOAD_ID]
 Pause a download that is pending or downloading. Its chunk files are kept, and
 `resume` goes on from them.
 
-- `-a`, `--all`: pause every download that is downloading, as `pause` pauses one: its
-  transfer stops and it is counted under Paused. It leaves a pending one to start,
-  among them those that wait for their turn (`max_concurrent_files`): they start as
-  the paused ones free their places. `pause ID` pauses one that waits.
+- `-a`, `--all`: pause every download that is pending or downloading, as `pause`
+  pauses one: its transfer stops and it is counted under Paused. Those that wait for
+  their turn (`max_concurrent_files`) are paused with the rest, so none starts as the
+  paused ones free their places (#143). `resume --all` runs them within the limit
+  again.
 - `-y`, `--yes`: with `--all`, act without asking (see [the `--all` forms](#the---all-forms)).
 
 ### `forgedl resume`

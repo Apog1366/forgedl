@@ -129,9 +129,12 @@ The service's handlers of these commands and of their `--all` forms check it
 (`Download.allows`). A command given a download in another state is refused with a
 400 naming the state (`Download.refusal`: `Cannot pause download 2 in completed
 state`), and changes nothing: not the state, not its error text, not a running task.
-An unknown id is a 404. `--all` takes what it always has: `pause --all` the
-downloading ones, `resume --all` the paused ones, `retry --all` the failed and
-cancelled ones. `verify` and `verify --all` keep their own rule (section 6.4).
+An unknown id is a 404. `--all` takes every download its command's row allows:
+`pause --all` the pending and the downloading ones, `resume --all` the paused ones,
+`retry --all` the failed and cancelled ones. `pause --all` took the downloading ones
+only, so with more downloads than `max_concurrent_files` those that waited for their
+turn started as the paused ones freed their slots (#143). `verify` and `verify --all`
+keep their own rule (section 6.4).
 
 ### DownloadConfig
 
@@ -411,7 +414,9 @@ until the downloader starts it and records it downloading, and the first to wait
 the first to run. A resume recorded it downloading as it waited, so `resume --all` of
 more downloads than the limit showed all of them downloading (#140). A pause, a
 cancel or a delete of a download that waits stops its task as any other's, so it
-leaves the line and takes no slot. A `SET_CONFIG` that raises the limit starts the
+leaves the line and takes no slot; `pause --all` pauses those that wait with the
+running ones, in one turn of the loop, so none takes a slot the running ones free
+(#143). A `SET_CONFIG` that raises the limit starts the
 downloads that wait at once; one that lowers it stops none. A stop ends every wait at
 once (no download starts while it waits, section 6.1), and the downloads that waited
 are left paused, as the stop leaves those it stops.

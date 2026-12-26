@@ -1085,7 +1085,7 @@ def pause(
         False,
         "--all",
         "-a",
-        help="Pause all actively downloading downloads.",
+        help="Pause all pending and downloading downloads.",
     ),
     yes: bool = typer.Option(
         False,
@@ -1099,15 +1099,15 @@ def pause(
     The download can be resumed later with 'resume'. A download in another
     state is refused, and the command exits 1.
 
-    Use --all to pause all actively downloading downloads. It asks first
-    (default no), unless given --yes; with no terminal to ask in it needs
-    --yes, and exits 1.
+    Use --all to pause all pending and downloading downloads, those that wait
+    for their turn among them. It asks first (default no), unless given --yes;
+    with no terminal to ask in it needs --yes, and exits 1.
     """
     # Handle bulk pause with --all
     if all:
         if not yes:
             _ask_before_all(
-                "This will pause all actively downloading downloads.", "Pause"
+                "This will pause all pending and downloading downloads.", "Pause"
             )
         _bulk_pause()
         return

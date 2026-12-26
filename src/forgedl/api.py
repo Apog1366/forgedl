@@ -868,7 +868,8 @@ class ServiceAPI:
 
     # -- every eligible download (--all) ----------------------------------
     def pause_all(self) -> BulkResult:
-        """Pause every active download (see :meth:`pause` for the errors)."""
+        """Pause every pending or downloading download, those that wait for
+        their turn among them (see :meth:`pause` for the errors)."""
         return self._call(_bulk(BULK_PAUSE_DOWNLOADS))
 
     def resume_all(self) -> BulkResult:

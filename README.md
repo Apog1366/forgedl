@@ -105,7 +105,7 @@ command and option in full.
 | `forgedl download [URL]` | `-o`/`--output PATH`, `-i`/`--input-file FILE`, `-w`/`--watch` | Add a download, or one per URL in a file, to the service; `--output` names the file, or a folder to save it in, `--watch` shows their progress |
 | `forgedl list` | | Show every download record |
 | `forgedl info ID` | | Show one download in detail |
-| `forgedl pause [ID]` | `-a`/`--all`, `-y`/`--yes` | Pause a pending or downloading download; `--all`, every downloading one |
+| `forgedl pause [ID]` | `-a`/`--all`, `-y`/`--yes` | Pause a pending or downloading download; `--all`, every one |
 | `forgedl resume [ID]` | `-a`/`--all`, `-y`/`--yes` | Resume a paused download; `--all`, every paused one |
 | `forgedl cancel ID` | | Cancel a pending, downloading or paused download |
 | `forgedl retry [ID]` | `-a`/`--all`, `-y`/`--yes` | Start a failed or cancelled download again; `--all`, every one |

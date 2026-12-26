@@ -556,6 +556,10 @@ is made.
   settings as it starts, not as it was added: after a `SET_CONFIG` that changed
   `max_http_requests`, it failed as it started with `HTTP concurrency limit changed
   from 2 to 8` (#140).
+- `pause --all` pauses the pending downloads too, those that wait for their turn
+  (`max_concurrent_files`) among them, so none starts after it. It paused only the
+  downloading ones: with nine downloads and the limit at 4 it reported `Paused: 4`,
+  and the ones that waited started as the paused ones freed their places (#143).
 - The tests that a config file's wrong value is refused with a message read only
   what `forgedl.config` logged. They read every logger's records, so a pending
   asyncio task left by an earlier test and destroyed while one of them ran added its

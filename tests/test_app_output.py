@@ -38,16 +38,26 @@ RECORD = {
 
 
 class Producer:
-    """Stands in for the app's producer: its API answers from ``record``, and
-    with what ``answers`` holds for a method, if any (``ok``, the result and the
-    error, as the socket gives them)."""
+    """Stands in for the app's producer: its API answers from ``record`` (and
+    lists ``records``, if given), and with what ``answers`` holds for a method,
+    if any (``ok``, the result and the error, as the socket gives them)."""
 
-    def __init__(self, record: dict, answers: dict | None = None) -> None:
+    def __init__(
+        self,
+        record: dict,
+        answers: dict | None = None,
+        records: list[dict] | None = None,
+    ) -> None:
+        listed = [record] if records is None else records
+
         async def send(method: str, params: dict):
             if answers and method in answers:
                 return answers[method]
             if method == "LIST_DOWNLOADS":
-                return True, {"downloads": [record]}, None
+                return True, {"downloads": listed}, None
+            if method == "GET_HISTORY":
+                found = [r for r in listed if r["status"] in params["statuses"]]
+                return True, {"downloads": found}, None
             if method == "GET_DOWNLOAD":
                 return True, {"download": record}, None
             if method == "ADD_DOWNLOAD":
@@ -69,10 +79,13 @@ def run():
     """Run commands in the app; return the lines its output area shows."""
 
     async def run(
-        *commands: str, record: dict = RECORD, answers: dict | None = None
+        *commands: str,
+        record: dict = RECORD,
+        answers: dict | None = None,
+        records: list[dict] | None = None,
     ) -> list[str]:
         dashboard = InteractiveDashboard(app_state=AppState())
-        executor = CommandExecutor(Producer(record, answers))
+        executor = CommandExecutor(Producer(record, answers, records))
         for text in commands:
             command, *args = text.split()
             parsed = ParsedCommand(raw=text, command=command, args=args)
@@ -268,7 +281,9 @@ class TestHelp:
         assert [line.split(maxsplit=2)[2] for line in shown[:1]] == [
             "Count the records a flush would delete (deletes none)"
         ]
-        assert shown[1:] == ["Would delete 0 completed download record(s)"]
+        assert shown[1:] == [
+            "Would delete 1 download record(s) (completed, verified, cancelled, failed)"
+        ]
 
     async def test_an_unknown_command(self, run) -> None:
         shown = await run("help config [x]")
@@ -277,6 +292,38 @@ class TestHelp:
             "Unknown command: 'config' (type 'help' for commands)",
             "Unknown command: '[x]' (type 'help' for commands)",
         ]
+
+
+class TestFlushCountsWhatAFlushDeletes:
+    """The app's flush counts the records ``forgedl flush`` would delete: the
+    completed, verified, cancelled and failed ones, or with ``-a`` every one.
+    It counted only the completed ones, so with 1 verified and 2 completed it
+    said 2 where the CLI's flush lists 3 (#141)."""
+
+    STATUSES = ("verified", "completed", "completed", "downloading", "paused")
+    RECORDS = [dict(RECORD, id=n, status=s) for n, s in enumerate(STATUSES, 1)]
+
+    @pytest.mark.parametrize("command", ["flush", "flush -c", "flush --completed"])
+    async def test_the_finished_ones(self, run, command: str) -> None:
+        shown = await run(command, records=self.RECORDS)
+
+        assert shown == [
+            "Would delete 3 download record(s) (completed, verified, cancelled, failed)"
+        ]
+
+    @pytest.mark.parametrize("status", ["cancelled", "failed"])
+    async def test_a_cancelled_or_failed_one(self, run, status: str) -> None:
+        records = [dict(RECORD, status=status)]
+
+        assert await run("flush", records=records) == [
+            "Would delete 1 download record(s) (completed, verified, cancelled, failed)"
+        ]
+
+    @pytest.mark.parametrize("command", ["flush -a", "flush --all"])
+    async def test_every_one(self, run, command: str) -> None:
+        shown = await run(command, records=self.RECORDS)
+
+        assert shown == ["Would delete 5 download record(s)"]
 
 
 class TestNoNone:
@@ -391,11 +438,13 @@ class TestBracketedText:
 
         assert shown == ["Error pause download #1: Cannot pause [x]"]
 
-    @pytest.mark.parametrize("command", ["list", "info 1", "pause 1", "flush"])
+    @pytest.mark.parametrize(
+        "command", ["list", "info 1", "pause 1", "flush", "flush -a"]
+    )
     async def test_a_request_that_failed(self, run, command: str) -> None:
         failure = (False, None, "connection [x] reset")
         answers = dict.fromkeys(
-            ["LIST_DOWNLOADS", "GET_DOWNLOAD", "PAUSE_DOWNLOAD"], failure
+            ["LIST_DOWNLOADS", "GET_HISTORY", "GET_DOWNLOAD", "PAUSE_DOWNLOAD"], failure
         )
 
         shown = await run(command, answers=answers)

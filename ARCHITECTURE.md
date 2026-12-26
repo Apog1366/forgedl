@@ -375,13 +375,13 @@ lower-cased, names the `ServiceHandler` method that answers it, which hands it t
 | Method | What it does | Sent by |
 |--------|--------------|---------|
 | `HEALTH` | Running, or stopping and the seconds its stop still waits; pid, lock held, how many downloads run | `service status` |
-| `LIST_DOWNLOADS` | Every download record, or those of some states; a running download's with its live numbers, another in chunks with the sum of its chunks' bytes, as the event stream's snapshot | `list`, `flush --all`, the app's `list` and `flush` |
+| `LIST_DOWNLOADS` | Every download record, or those of some states; a running download's with its live numbers, another in chunks with the sum of its chunks' bytes, as the event stream's snapshot | `list`, `flush --all`, the app's `list` and `flush -a` |
 | `GET_DOWNLOAD` | One download record, its numbers as `LIST_DOWNLOADS` gives them | `info`, the app's `info` |
 | `ADD_DOWNLOAD` | Record a download and start it; an optional `site` (section 8, "The browser extension") | `download`, the app's `download`, the browser extension's helper |
 | `PAUSE_DOWNLOAD`, `RESUME_DOWNLOAD`, `CANCEL_DOWNLOAD`, `RETRY_DOWNLOAD` | The commands of section 4; `RESUME_DOWNLOAD` and `RETRY_DOWNLOAD` take an optional `site` | `pause`, `resume`, `cancel`, `retry`, and the app's; the helper |
 | `VERIFY_DOWNLOAD` | Verify one download's file (section 6.4) | `verify`, the app's `verify` |
 | `BULK_PAUSE_DOWNLOADS`, `BULK_RESUME_DOWNLOADS`, `BULK_RETRY_DOWNLOADS`, `BULK_VERIFY_DOWNLOADS` | The `--all` forms | `pause --all`, `resume --all`, `retry --all`, `verify --all` |
-| `GET_HISTORY` | The records of some states (by default completed, failed, cancelled) | `flush` without `--all` |
+| `GET_HISTORY` | The records of some states (by default completed, failed, cancelled) | `flush` without `--all`, the app's `flush` without `-a` |
 | `DELETE_HISTORY` | Delete records by id, and their chunk files (section 10.2); a running or queued download among them is cancelled first, and the records go once its task has ended (section 6.3); publishes `removed` | `flush` |
 | `GET_PROGRESS` | One download's numbers from its record | nothing |
 | `GET_CONFIG`, `SET_CONFIG` | Read the settings; check and save new ones, and apply at once `progress_interval_ms`, `max_http_requests` (`DownloadManager.set_http_limit`: the requests after it wait under the new limit) and a raised `max_concurrent_files` (section 6.3) | nothing |
@@ -968,6 +968,7 @@ The app's commands are those of [README.md](README.md#the-interactive-app):
 `download` (with `-o`/`--output` and `-i`/`--input`), `list`, `info`, `pause`,
 `resume`, `cancel`, `retry`, `verify`, `flush`, `help`, `clear` and `exit` (`quit`,
 `q`). Its `flush` only counts the records a flush would delete; it deletes none.
+It counts the list `forgedl flush` deletes, from the API's `flushable`.
 
 ## 10. Storage
 

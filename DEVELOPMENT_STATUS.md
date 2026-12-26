@@ -199,7 +199,8 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - Up and Down recall a command with the cursor at its end (#117).
 - Its `help` names every command and key, and `help COMMAND` shows only that
   command's (#80). It says its `flush` counts the records a flush would delete and
-  deletes none, as it does (#141).
+  deletes none, as it does, and that count is the CLI's: the completed, verified,
+  cancelled and failed records, or with `-a` every one (#141).
 - Its `verify` of a file that fails says why, and its `info` shows the download's
   verification, as the CLI's do (#66).
 
@@ -275,8 +276,6 @@ These have no issue yet:
 
 - `bandwidth_limit` limits only a download in one stream; a download in chunks is not
   limited. `min_file_size` and `max_redirects` are not used.
-- The app's `flush` counts only the completed records, where `forgedl flush` deletes
-  the verified, cancelled and failed ones too.
 
 ## Not built yet
 

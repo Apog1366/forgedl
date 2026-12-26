@@ -581,5 +581,10 @@ is made.
   delete and deletes none, as it does and the README says. It said `Delete download
   records from database`, and `flush -c` then answered `Would delete 5 completed
   download record(s)` (#141).
+- The interactive app's `flush` counts the records `forgedl flush` would delete,
+  from the same list: the completed, verified, cancelled and failed ones, or with
+  `-a` every one. It counted only the completed ones: with 1 verified and 2
+  completed, `flush -c` said `Would delete 2 completed download record(s)` where
+  `forgedl flush` listed 3 (#141).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

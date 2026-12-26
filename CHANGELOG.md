@@ -556,5 +556,9 @@ is made.
   settings as it starts, not as it was added: after a `SET_CONFIG` that changed
   `max_http_requests`, it failed as it started with `HTTP concurrency limit changed
   from 2 to 8` (#140).
+- The tests that a config file's wrong value is refused with a message read only
+  what `forgedl.config` logged. They read every logger's records, so a pending
+  asyncio task left by an earlier test and destroyed while one of them ran added its
+  own error and failed it, on the lowest dependency versions on CI (#139).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

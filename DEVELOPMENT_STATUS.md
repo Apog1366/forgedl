@@ -190,6 +190,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
   file names take as many cells as the longest one shown, at most 30 (#117, #121).
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
+- In a window too short for its list and answers, the end of the newest answer, the
+  newest downloads and the count stay on the screen, and a line says how many earlier
+  downloads are not shown (#150).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

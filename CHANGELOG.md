@@ -599,5 +599,6 @@ is made.
   URL; `download`, a URL file and the service refuse it, `Invalid URL: it names no
   host`, `Invalid URL: its port is not a number from 0 to 65535`, and record nothing.
   A redirect to such a URL fails at once, `Invalid URL: URL` (#148).
+- The interactive app keeps the newest answer and downloads in view on a short window (#150).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

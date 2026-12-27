@@ -34,11 +34,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
+from functools import cached_property
+from itertools import accumulate
 from pathlib import Path
 
 from prompt_toolkit.application import Application
-from prompt_toolkit.formatted_text import StyleAndTextTuples, split_lines
+from prompt_toolkit.formatted_text import (
+    StyleAndTextTuples,
+    fragment_list_to_text,
+    split_lines,
+)
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout.containers import (
     DynamicContainer,
@@ -116,7 +123,7 @@ def _styled(value: str, style: str) -> str:
 # ---------------------------------------------------------------------------
 # prompt_toolkit has no native Rich integration. We render Rich renderables to
 # segment lists via ``Console.render``, convert each segment to a
-# ``(style_str, text)`` fragment, and show those in a ``_RichTextControl``
+# ``(style_str, text)`` fragment, and show those in a ``_ScreenControl``
 # inside a ``Window``. The ``DynamicContainer`` recreates the window on every
 # invalidate so the rendered output always reflects the latest snapshot.
 
@@ -133,8 +140,180 @@ def _text_to_fragments(
     return fragments
 
 
-class _RichTextControl(UIControl):
-    """Shows a Rich ``Text``, its lines wrapped at its window's width (#141).
+def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTuples]:
+    """``content`` laid out at ``width`` cells, as the lines it takes on the
+    screen."""
+    lines = list(split_lines(_text_to_fragments(console, content, width)))
+    # Rich ends the text with a newline, after which no text is shown.
+    if lines and not fragment_list_to_text(lines[-1]):
+        lines.pop()
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# The output area in a window too short for it (#150)
+# ---------------------------------------------------------------------------
+# The output area is all of the app's window but its input line. Drawn from
+# its top, it showed none of the newest downloads and no answer once its list
+# was taller than the window: they went below the window's last line. Short of
+# lines, its parts now give way in one order (_giving_way), so the newest
+# answer's end, the newest row and the count line stay on the screen longest.
+
+_OUTPUT_HEADING = "[bold]Output:[/]"
+
+
+@dataclass(frozen=True)
+class _Screen:
+    """The output area's parts, top to bottom: the title, the service line, a
+    blank line, the download rows, the count line and, once a command
+    answered, a blank line, the Output heading and the answers.
+
+    Each part but the answers is Rich *markup*, parsed with
+    :meth:`Text.from_markup` when it is laid out, so ``[green]...[/]`` is a
+    style, not text. An answer was parsed when it came
+    (:meth:`InteractiveDashboard._emit_feedback`) and is shown as it is.
+    """
+
+    title: str
+    service: str
+    # A row for each download, the oldest first; with none, the line that
+    # says so.
+    rows: tuple[str, ...]
+    count: str
+    # The last answers, the oldest first.
+    answers: tuple[Text, ...]
+
+    def text(self) -> Text:
+        """Every part as one text: the output area in a window it fits."""
+        parts = [self.title, self.service, "", *self.rows, self.count]
+        if self.answers:
+            parts += ["", _OUTPUT_HEADING]
+        content = Text.from_markup("\n".join(parts))
+        for answer in self.answers:
+            content.append("\n")
+            content.append(answer)
+        return content
+
+
+def _hidden_rows(count: int) -> str:
+    """The line shown in the place of the ``count`` oldest rows, dim as the
+    count line is."""
+    downloads = "download" if count == 1 else "downloads"
+    return f"[black]{count} earlier {downloads} not shown[/]"
+
+
+@dataclass(frozen=True)
+class _Heights:
+    """The lines each part of the output area takes at its window's width.
+
+    A part that cannot show in the window need not be measured: a row older
+    than the newest that fill it may count as one line, and the answers as the
+    last lines that fill it (:class:`_ScreenControl`).
+    """
+
+    title: int
+    service: int
+    rows: tuple[int, ...]  # each row's, the oldest first
+    hidden: int  # the hidden-rows line's
+    count: int
+    heading: int  # the Output heading's
+    answers: int  # the answers', together
+
+    @cached_property
+    def newest_rows(self) -> tuple[int, ...]:
+        """The lines the ``n`` newest rows take, at index ``n``."""
+        return tuple(accumulate(reversed(self.rows), initial=0))
+
+
+@dataclass(frozen=True)
+class _Shown:
+    """What the output area shows of each of its parts."""
+
+    title: bool
+    service: bool
+    blank: bool  # the blank line under the service line
+    hidden: bool  # the hidden-rows line
+    rows: int  # how many of the newest rows
+    count: bool
+    output_blank: bool  # the blank line over the Output heading
+    heading: bool  # the Output heading
+    answers: int  # how many of the answers' last lines
+
+    def lines(self, heights: _Heights) -> int:
+        """The lines this takes."""
+        return (
+            heights.title * self.title
+            + heights.service * self.service
+            + self.blank
+            + heights.hidden * self.hidden
+            + heights.newest_rows[self.rows]
+            + heights.count * self.count
+            + self.output_blank
+            + heights.heading * self.heading
+            + self.answers
+        )
+
+
+def _giving_way(heights: _Heights) -> Iterator[_Shown]:
+    """What the output area may show, from all of it to none of it: its parts
+    give way in this order, each step once the one before is spent (#150).
+
+    1. The oldest rows, the hidden-rows line in their place, down to the
+       newest row.
+    2. The older answers, then the start of the newest answer: its end stays.
+    3. The blank lines, then the Output heading.
+    4. The title, then the service line.
+    5. The hidden-rows line, then the newest row, then the count line.
+    6. The newest answer's last line.
+
+    The input line is not in the output area: it never gives way.
+    """
+    answered = heights.answers > 0
+    shown = _Shown(
+        title=True,
+        service=True,
+        blank=True,
+        hidden=False,
+        rows=len(heights.rows),
+        count=True,
+        output_blank=answered,
+        heading=answered,
+        answers=heights.answers,
+    )
+    yield shown
+    for rows in range(len(heights.rows) - 1, 0, -1):
+        shown = replace(shown, hidden=True, rows=rows)
+        yield shown
+    for lines in range(heights.answers - 1, 0, -1):
+        shown = replace(shown, answers=lines)
+        yield shown
+    for step in (
+        {"blank": False},
+        {"output_blank": False},
+        {"heading": False},
+        {"title": False},
+        {"service": False},
+        {"hidden": False},
+        {"rows": 0},
+        {"count": False},
+        {"answers": 0},
+    ):
+        shown = replace(shown, **step)
+        yield shown
+
+
+def _shown(height: int, heights: _Heights) -> _Shown:
+    """What the output area shows in ``height`` lines: all of it when it fits,
+    else the first of :func:`_giving_way`'s that fits."""
+    return next(
+        shown for shown in _giving_way(heights) if shown.lines(heights) <= height
+    )
+
+
+class _ScreenControl(UIControl):
+    """Shows the output area's parts in its window: each laid out at the
+    window's width (#141), and as many as the window's height holds, in the
+    order they give way (:func:`_giving_way`, #150).
 
     prompt_toolkit gives the control the window's width, and Rich lays the
     text out at it, so a long line goes on the next one, a word too long for
@@ -142,27 +321,82 @@ class _RichTextControl(UIControl):
     out at the console's own width (the ``COLUMNS`` variable, else the
     terminal's), a line could be wider than the window, which cut it: at 80
     columns with ``COLUMNS=200``, verify's SHA-256 lost its last 14 digits.
+
+    Only what may be shown is laid out: of the rows, the newest that fill the
+    window, and of the answers, the last lines that do. Every row takes a line
+    at least, so an older row cannot be shown, and is counted as one line; an
+    older answer cannot be shown either. Neither is laid out.
     """
 
-    def __init__(self, console: Console, content: Text) -> None:
+    def __init__(self, console: Console, screen: _Screen) -> None:
         self._console = console
-        self._content = content
-        self._lines: dict[int, list[StyleAndTextTuples]] = {}
+        self._screen = screen
+        self._drawn: dict[tuple[int, int], list[StyleAndTextTuples]] = {}
 
-    def _lines_at(self, width: int) -> list[StyleAndTextTuples]:
-        if width not in self._lines:
-            fragments = _text_to_fragments(self._console, self._content, width)
-            self._lines[width] = list(split_lines(fragments))
-        return self._lines[width]
+    def _lines_at(self, width: int, height: int) -> list[StyleAndTextTuples]:
+        """The lines shown in a window ``width`` cells wide and ``height``
+        lines high."""
+        height = max(height, 0)
+        if (width, height) not in self._drawn:
+            self._drawn[width, height] = self._draw(width, height)
+        return self._drawn[width, height]
+
+    def _draw(self, width: int, height: int) -> list[StyleAndTextTuples]:
+        screen = self._screen
+
+        def laid(markup: str) -> list[StyleAndTextTuples]:
+            return _lines(self._console, Text.from_markup(markup), width)
+
+        title = laid(screen.title)
+        service = laid(screen.service)
+        blank = laid("")
+        count = laid(screen.count)
+        heading = laid(_OUTPUT_HEADING)
+        older = max(0, len(screen.rows) - height)
+        newest = [laid(row) for row in screen.rows[older:]]
+        answers: list[StyleAndTextTuples] = []
+        for answer in reversed(screen.answers):
+            if len(answers) >= height:
+                break
+            answers[:0] = _lines(self._console, answer, width)
+        heights = _Heights(
+            title=len(title),
+            service=len(service),
+            rows=(1,) * older + tuple(map(len, newest)),
+            hidden=len(laid(_hidden_rows(len(screen.rows) - 1))),
+            count=len(count),
+            heading=len(heading),
+            answers=len(answers),
+        )
+        shown = _shown(height, heights)
+        hidden = len(screen.rows) - shown.rows
+        rows = [line for row in newest[len(newest) - shown.rows :] for line in row]
+        parts = [
+            (shown.title, title),
+            (shown.service, service),
+            (shown.blank, blank),
+            (shown.hidden, laid(_hidden_rows(hidden)) if shown.hidden else []),
+            (True, rows),
+            (shown.count, count),
+            (shown.output_blank, blank),
+            (shown.heading, heading),
+            (True, answers[len(answers) - shown.answers :]),
+        ]
+        return [line for show, lines in parts if show for line in lines]
 
     def preferred_height(
         self, width, max_available_height, wrap_lines, get_line_prefix
     ) -> int:
-        return len(self._lines_at(width))
+        return len(self._lines_at(width, max_available_height))
 
-    def create_content(self, width: int, height: int | None) -> UIContent:
-        lines = self._lines_at(width)
-        return UIContent(get_line=lambda i: lines[i], line_count=len(lines))
+    def create_content(self, width: int, height: int) -> UIContent:
+        lines = self._lines_at(width, height)
+
+        def line(i: int) -> StyleAndTextTuples:
+            return lines[i] if 0 <= i < len(lines) else []
+
+        # With no line, the window reads line -1: an empty line is shown.
+        return UIContent(get_line=line, line_count=max(len(lines), 1))
 
 
 # ---------------------------------------------------------------------------
@@ -728,58 +962,51 @@ class InteractiveDashboard:
 
         Rich wraps the lines at the window's width; should prompt_toolkit
         count a character's cells otherwise than Rich, the window wraps what
-        is left instead of cutting it (#141).
+        is left instead of cutting it (#141). In a window too short for all
+        of it, the parts give way in one order (#150, :func:`_giving_way`).
         """
         snapshot: AppSnapshot = self.state.snapshot
-        content = self._render(snapshot)
-        return Window(_RichTextControl(self._console, content), wrap_lines=True)
+        screen = self._screen(snapshot)
+        return Window(_ScreenControl(self._console, screen), wrap_lines=True)
 
     # -- rendering (single render owner) --------------------------------
-    def _render(self, snapshot: AppSnapshot):
-        """Turn a snapshot into Rich segments (the only screen writer).
-
-        The output is built as Rich *markup* text and parsed with
-        :meth:`Text.from_markup`, so ``[green]...[/]`` markup is interpreted
-        correctly (the previous string-append path stored literal brackets).
-        The command feedback below it was parsed when it came
-        (:meth:`_emit_feedback`) and is appended as it is.
-        """
-        parts: list[str] = ["[bold cyan]Forge-DL - CLI Dashboard[/]"]
-
+    def _screen(self, snapshot: AppSnapshot) -> _Screen:
+        """Turn a snapshot into the output area's parts (the only screen
+        writer): the title, the service line, a row for each download, the
+        count line and the last 10 answers (:class:`_Screen`)."""
         conn = snapshot.connection
         if conn.service_connected and conn.service_stopping:
             # A stop waits for the running downloads and the service starts no
             # download, as service status says.
-            parts.append("Service: [yellow]STOPPING[/]")
+            service = "Service: [yellow]STOPPING[/]"
         elif conn.service_connected:
-            parts.append("Service: [green]RUNNING[/]")
+            service = "Service: [green]RUNNING[/]"
         elif conn.last_error:
-            parts.append(
+            service = (
                 "Service: [red]DISCONNECTED[/] "
                 f"[black]({escape(str(conn.last_error))})[/]"
             )
         else:
-            parts.append("Service: [red]STOPPED[/]")
-        parts.append("")
+            service = "Service: [red]STOPPED[/]"
 
         downloads = snapshot.downloads
         if not downloads:
-            parts.append("[black]No downloads. Type 'help' for commands.[/]")
+            rows = ("[black]No downloads. Type 'help' for commands.[/]",)
         else:
             name_width = _name_column(dl.filename for dl in downloads)
-            for dl in downloads:
-                parts.append(self._render_download_row(dl, name_width))
-        parts.append(f"[black]Downloads: {len(downloads)}[/]")
+            rows = tuple(self._render_download_row(dl, name_width) for dl in downloads)
+        return _Screen(
+            title="[bold cyan]Forge-DL - CLI Dashboard[/]",
+            service=service,
+            rows=rows,
+            count=f"[black]Downloads: {len(downloads)}[/]",
+            answers=tuple(self._feedback[-10:]),
+        )
 
-        # Append command feedback lines below the download list.
-        if self._feedback:
-            parts.append("")
-            parts.append("[bold]Output:[/]")
-        content = Text.from_markup("\n".join(parts))
-        for line in self._feedback[-10:]:
-            content.append("\n")
-            content.append(line)
-        return content
+    def _render(self, snapshot: AppSnapshot) -> Text:
+        """The output area for ``snapshot`` as one text, all of it: what a
+        window it fits shows."""
+        return self._screen(snapshot).text()
 
     def _render_download_row(
         self, dl: DownloadView, name_width: int | None = None

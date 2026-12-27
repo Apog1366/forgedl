@@ -41,6 +41,7 @@ from itertools import accumulate
 from pathlib import Path
 
 from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import (
     StyleAndTextTuples,
     fragment_list_to_text,
@@ -55,6 +56,7 @@ from prompt_toolkit.layout.containers import (
 from prompt_toolkit.layout.controls import BufferControl, UIContent, UIControl
 from prompt_toolkit.layout.layout import Layout
 from prompt_toolkit.layout.screen import Char
+from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console
 from rich.text import Text
@@ -435,6 +437,35 @@ class _ScreenControl(UIControl):
 
         # With no line, the window reads line -1: an empty line is shown.
         return UIContent(get_line=line, line_count=max(len(lines), 1))
+
+
+class _InputLine(Window):
+    """The input line: the command being typed, one line, scrolled sideways
+    when it is wider than the window, so the cursor shows.
+
+    prompt_toolkit's window keeps its sideways scroll for as long as the
+    cursor shows, also once the window is wider: with ``lis`` typed, a window
+    narrowed to 2 columns and widened back to 80 showed ``s`` until Home was
+    pressed (#154). It now scrolls no more than the text and the cell after
+    it, the cursor's at its end, need past the window's width: a window wide
+    enough shows the text from its start, and a wider one more of a long text.
+    """
+
+    def __init__(self, buffer: Buffer) -> None:
+        super().__init__(
+            content=BufferControl(buffer=buffer), height=1, style="reverse"
+        )
+        self._buffer = buffer
+
+    def write_to_screen(
+        self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+    ) -> None:
+        needed = get_cwidth(self._buffer.document.current_line) + 1
+        overflow = max(0, needed - write_position.width)
+        self.horizontal_scroll = min(self.horizontal_scroll, overflow)
+        super().write_to_screen(
+            screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -977,11 +1008,7 @@ class InteractiveDashboard:
     def _build_layout(self) -> None:
         # Command input line at the bottom, bound to the CommandInterface's
         # Buffer so key bindings can read/edit it.
-        self._input_window = Window(
-            content=BufferControl(buffer=self.command.buffer),
-            height=1,
-            style="reverse",
-        )
+        self._input_window = _InputLine(self.command.buffer)
         # Accept-handler: pressing Enter submits the command.
         self.command.buffer.accept_handler = self._on_enter
         # Stack the render output above the input line.

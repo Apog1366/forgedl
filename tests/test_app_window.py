@@ -1,11 +1,14 @@
 """The interactive app's window as prompt_toolkit draws it (#154).
 
-What prompt_toolkit does on its own, that the app did not count on:
+Two things prompt_toolkit does on its own, that the app did not count on:
 
 * It counts some characters' cells otherwise than Rich, which lays the output
   area out: a flag (two regional indicators, 🇯🇵) is 2 cells to Rich, 4 to
   prompt_toolkit. A row Rich laid out in one line of 80 cells took two lines
   of the window, uncounted, so the newest answer's end went below the window.
+* It keeps the input line's sideways scroll while the cursor shows: with
+  ``lis`` typed, a window narrowed to 2 columns and widened back to 80 showed
+  ``s`` until Home was pressed.
 
 The windows are drawn as in ``test_app_screen``: the output area and the input
 line together, at a fixed size.
@@ -178,3 +181,89 @@ class TestTheLinesAsTheWindowCountsThem:
         ]
         assert {style for style, _ in cells(lines[1])[:10]} == {"green"}
         assert "green" not in {style for style, _ in cells(lines[1])[10:]}
+
+
+# A long URL typed: 123 cells.
+LONG = "download https://example.com/" + "a" * 90 + ".bin"
+
+
+def _input(dashboard, columns: int) -> str:
+    """The input line, in a window ``columns`` wide."""
+    return _draw(dashboard, columns, 6)[-1]
+
+
+class TestTheInputLine:
+    """Line 2: the input line scrolls sideways no more than its text and the
+    cell after it (the cursor's, at its end) need, so a window wide enough
+    shows the text from its start."""
+
+    async def test_lis_narrowed_to_2_columns_then_widened(self) -> None:
+        """The issue's: lis typed, 2 columns then 80; it showed s."""
+        dashboard = await _app(0)
+        dashboard.command.set_text("lis")
+
+        assert _input(dashboard, 80) == "lis"
+        # The cursor's cell after the s.
+        assert _input(dashboard, 2) == "s"
+        assert _input(dashboard, 80) == "lis"
+
+    async def test_a_long_url_then_a_wider_window(self) -> None:
+        dashboard = await _app(0)
+        dashboard.command.set_text(LONG)
+
+        assert _input(dashboard, 80) == LONG[-79:]
+        assert _input(dashboard, 120) == LONG[4:]
+        assert _input(dashboard, 200) == LONG
+
+    async def test_a_short_command_after_a_long_one(self) -> None:
+        """A short command from the history after a long one scrolled: it
+        showed from its 4th character, nothing of lis."""
+        dashboard = await _app(0)
+        dashboard.command.set_text(LONG)
+        _input(dashboard, 80)
+
+        dashboard.command.set_text("lis")
+
+        assert _input(dashboard, 80) == "lis"
+
+    async def test_the_cursor_moved_in_a_text_wider_than_the_window(self) -> None:
+        """Where the text is wider than the window, the scroll stays while the
+        cursor shows, as prompt_toolkit keeps it."""
+        dashboard = await _app(0)
+        text = "".join(str(i % 10) for i in range(100))
+        dashboard.command.set_text(text)
+        assert _input(dashboard, 40) == text[61:]
+
+        dashboard.command.move_to(85)
+
+        assert _input(dashboard, 40) == text[61:]
+        dashboard.command.move_to(30)
+        assert _input(dashboard, 40) == text[30:70]
+
+    async def test_a_resize_of_the_running_app(self) -> None:
+        """The issue's way to see it, in the running app: lis typed, its
+        terminal 2 columns, then 80 (SIGWINCH each time)."""
+        terminal = _Terminal(80, 24)
+        with (
+            create_pipe_input() as pipe,
+            create_app_session(input=pipe, output=terminal),
+        ):
+            dashboard = await _app(0)
+            dashboard.command.set_text("")
+            task = asyncio.ensure_future(dashboard.run_async())
+
+            def typed(columns: int) -> str:
+                screen = dashboard.app.renderer._last_screen if dashboard.app else None
+                return _text(screen, columns, 24)[-1] if screen else ""
+
+            try:
+                await _until(lambda: dashboard.app and dashboard.app.is_running)
+                pipe.send_text("lis")
+                await _until(lambda: typed(80) == "lis")
+                for columns, shown in [(2, "s"), (80, "lis")]:
+                    terminal.size = Size(rows=24, columns=columns)
+                    os.kill(os.getpid(), signal.SIGWINCH)
+                    await _until(lambda c=columns, s=shown: typed(c) == s)
+            finally:
+                dashboard._request_exit(None)
+                await asyncio.wait_for(task, 5.0)

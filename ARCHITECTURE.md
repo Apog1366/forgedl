@@ -979,6 +979,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   hidden-rows line, the newest row and the count line; last, the newest answer's last
   line. The input line never gives way, and a resize redraws by the same order. Of
   the rows and the answers, only those that can show in the window are laid out.
+- The input line (`_InputLine`) scrolls sideways, so the cursor shows, by no more
+  than its text and the cell after it (the cursor's, at its end) need past the
+  window's width: a window wide enough shows the text from its start. prompt_toolkit
+  keeps a window's sideways scroll while the cursor shows, so a window that grew, or a
+  short command from the history after a long one, hid the text's start (#154).
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

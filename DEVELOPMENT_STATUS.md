@@ -76,6 +76,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - A redirect loop says so, `Too many redirects: 10 from URL (is it a redirect
   loop?)`, and a redirect to a URL no request can be made to says `Invalid URL` and
   is not retried; they read `0, message='', url=...` and the bare URL (#148).
+- A redirect to a URL that is not HTTP or HTTPS (`ftp://`) fails at once, `Redirected
+  to a URL that is not HTTP or HTTPS: URL`; it was retried and failed naming only the
+  URL (#155).
 - Chunk files follow `XDG_DATA_HOME`, beside the database, and a download paused with
   them in the old home folder moves them on resume (#43), then removes the old
   `chunks` and `forgedl` folders when it leaves them empty (#54).
@@ -131,6 +134,10 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - A URL that names no host (`https://:443/x`) or a port past 65535 is refused by the
   CLI and the service, naming why, and nothing is recorded; it was retried 4 times and
   failed naming only the URL (#148).
+- A URL with a tab or a line break inside is refused by the CLI, a URL file and the
+  service, `Invalid URL: it holds a tab or a line break`. It was recorded with it and
+  fetched without it, as urlsplit and yarl take one out: `info` showed the tab, and a
+  line break in the port made the URL span two lines (#155).
 
 ### The event stream
 

@@ -78,7 +78,9 @@ forgedl download https://example.com/file.zip --watch
   URLs are supported`. In a URL file, one such line refuses the whole file before
   anything is added: `Error: Invalid URL on line(s): 3`. So is one that names no host
   or a port past 65535, saying why: `Error: Invalid URL: it names no host`, `Error:
-  Invalid URL: its port is not a number from 0 to 65535`.
+  Invalid URL: its port is not a number from 0 to 65535`. So is one with a tab or a
+  line break inside, which would be fetched without it: `Error: Invalid URL: it holds
+  a tab or a line break`.
 - A scheme is read in any case, and the spaces around a URL are taken off: `forgedl
   download 'HTTP://example.com/f.bin '` downloads `http://example.com/f.bin`, the
   URL `info` then shows.

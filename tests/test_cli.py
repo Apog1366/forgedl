@@ -2700,3 +2700,19 @@ class TestDownloadSendsTheURLFetched:
         assert result.exit_code == 1
         assert result.output.splitlines() == [f"Error: Invalid URL: {cause}"]
         assert sent == []
+
+    @pytest.mark.parametrize(
+        "url", ["http://host/f/in\ttab.bin", "http://host:80\n80/f.bin"]
+    )
+    def test_a_url_with_a_tab_or_line_break_inside_is_refused(
+        self, sent, url: str
+    ) -> None:
+        """It was recorded with it, and fetched without it: the server saw
+        /f/intab.bin, and info's URL kept the tab or spanned two lines."""
+        result = CliRunner().invoke(cli.app, ["download", url])
+
+        assert result.exit_code == 1
+        assert result.output.splitlines() == [
+            "Error: Invalid URL: it holds a tab or a line break"
+        ]
+        assert sent == []

@@ -99,15 +99,31 @@ EXPECTED_FAILURES = (
 )
 
 
+# aiohttp's error for a URL that is not HTTP or HTTPS, as a redirect to one
+# gives (``Location: ftp://host/x.bin``). aiohttp has it from 3.10; before, such
+# a redirect raised a bare ValueError, which fails the download at once.
+NON_HTTP_URL_ERRORS: tuple[type[Exception], ...] = tuple(
+    getattr(aiohttp, name)
+    for name in ("NonHttpUrlClientError",)
+    if hasattr(aiohttp, name)
+)
+
+
 def no_retry_passes(exc: BaseException) -> bool:
     """Whether a failure is one no retry can get past: the server's certificate
     failing verification (self-signed, expired, another host's, signed by an
     unknown CA), or a URL no request can be made to (aiohttp's ``InvalidURL``:
-    no host, a port past 65535, as a redirect may give). The download then
-    fails at once, not after its retries."""
+    no host, a port past 65535, as a redirect may give; or a URL that is not
+    HTTP or HTTPS, as a redirect to ``ftp://`` gives). The download then fails
+    at once, not after its retries."""
 
     return isinstance(
-        exc, (aiohttp.ClientConnectorCertificateError, aiohttp.InvalidURL)
+        exc,
+        (
+            aiohttp.ClientConnectorCertificateError,
+            aiohttp.InvalidURL,
+            *NON_HTTP_URL_ERRORS,
+        ),
     )
 
 
@@ -134,8 +150,8 @@ def describe_failure(exc: BaseException) -> str:
     ('127.0.0.1', 1)]``), even for a plain http URL. Its host, port and cause
     are kept and the TLS setting left out; a TLS failure keeps aiohttp's text.
     A cause with no text is named, never left blank: aiohttp's text for a
-    redirect loop is ``0, message='', url=...`` and for a URL it cannot read
-    only the URL.
+    redirect loop is ``0, message='', url=...``, and for a URL it cannot read
+    or a redirect to a URL that is not HTTP or HTTPS only the URL.
     """
 
     if isinstance(exc, aiohttp.TooManyRedirects):
@@ -148,6 +164,13 @@ def describe_failure(exc: BaseException) -> str:
         # yarl's reason, where aiohttp kept it (its description from 3.10).
         cause = getattr(exc, "description", None) or exc.__cause__ or ""
         return f"Invalid URL: {exc.url}" + (f" ({cause})" if cause else "")
+
+    if isinstance(exc, NON_HTTP_URL_ERRORS):
+        # A redirect's (aiohttp's RedirectClientError, from 3.10 as this one):
+        # the URL asked for was HTTP or HTTPS, as http_url saw to.
+        if isinstance(exc, aiohttp.RedirectClientError):
+            return f"Redirected to a URL that is not HTTP or HTTPS: {exc}"
+        return f"Not an HTTP or HTTPS URL: {exc}"
 
     if isinstance(exc, aiohttp.ClientConnectorError) and not isinstance(
         exc, aiohttp.ClientSSLError

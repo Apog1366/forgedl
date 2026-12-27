@@ -1660,6 +1660,30 @@ class TestAddDownloadRefusesAnURLItCannotFetch:
         assert recorded == []
         assert service.download_tasks == {}
 
+    @pytest.mark.parametrize(
+        "url", ["http://host/f/in\ttab.bin", "http://host:80\n80/f.bin"]
+    )
+    def test_a_url_with_a_tab_or_line_break_inside_is_refused(
+        self, tmp_path: Path, url: str
+    ) -> None:
+        """urlsplit and yarl take one out wherever it is: before, the URL was
+        recorded with it and fetched without it (#155)."""
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download({"url": url})
+            recorded = service.database.list_downloads()
+        finally:
+            service.database.close()
+
+        assert reply == {
+            "error": {
+                "code": 400,
+                "message": "Invalid URL: it holds a tab or a line break",
+            }
+        }
+        assert recorded == []
+        assert service.download_tasks == {}
+
 
 class TestAddDownloadTakesASchemeInAnyCase:
     """A URL whose scheme has a capital letter, or with a space before it, is

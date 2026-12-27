@@ -677,6 +677,13 @@ is made.
   word: with `two.txt` holding 2 URLs, `download -i two.txt
   http://127.0.0.1:PORT/f/t3.bin` answered `Added 2 download(s) from two.txt.` and
   never added `t3.bin` (#157).
+- The interactive app shows the flags (🇯🇵) after one cut at a line's edge as the
+  text pairs them. Where a line folded between a flag's two regional indicators, or
+  the input line's scroll hid the first, the ones after it paired from the one left:
+  in tmux 3.4, `info` of `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin` at 18 columns showed
+  `🇵🇯🇵🇯 -b.bin` on its Destination's next line, and `🇯🇵🇫🇷🇩🇪` and 24 letters
+  typed at 30 columns showed `🇵🇫🇷🇩 abc...`. The one left is now a blank cell, and
+  the flags after it show whole (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

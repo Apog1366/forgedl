@@ -31,20 +31,28 @@ import prompt_toolkit.utils
 import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+from prompt_toolkit.layout.processors import TransformationInput
 from prompt_toolkit.layout.screen import Char, Screen, WritePosition
 from prompt_toolkit.output.vt100 import Vt100_Output
 from rich.cells import cell_len
+from rich.console import Console
+from rich.text import Text
 
 from forgedl.interactive.app import (
+    _SECOND,
     CommandExecutor,
     InteractiveDashboard,
     _anchor_flags,
     _cells,
     _count_as_rich_does,
     _FlagWindow,
+    _lines,
+    _MarkSeconds,
+    _seconds,
 )
 from forgedl.interactive.app_state import AppSnapshot, AppState, DownloadView
 from forgedl.interactive.command_interface import ParsedCommand
@@ -504,6 +512,63 @@ class TestTheInputLine:
         assert typed_at == (28, 23)
 
 
+GERMANY = "\U0001f1e9\U0001f1ea"  # 🇩🇪
+# Line 8's name.
+CUT = FLAG * 6 + "-b.bin"
+
+
+def _terminal(name: str, columns: int, rows: int) -> _Vt:
+    """tmux 3.4 (``"tmux"``), or a terminal that draws a flag in 2 cells and
+    one regional indicator alone in 1."""
+    return _Tmux(columns, rows) if name == "tmux" else _Vt(columns, rows, 2)
+
+
+class TestAFlagCutAtALinesEdge:
+    """Line 8 of the QA digest: a flag cut at a line's edge paired the rest of
+    its run wrong in tmux 3.4, where a line folds between a flag's two regional
+    indicators or the input line's scroll hides the first. info of
+    🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin at a width that folds its Destination inside the
+    flags showed '🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯 -b.bin' on the next line; '🇯🇵🇫🇷🇩🇪' and 24
+    letters typed at 30 columns showed '🇵🇫🇷🇩 abc...'. The second regional
+    indicator left shows as a blank cell, and the flags after it as the text
+    pairs them."""
+
+    @pytest.mark.parametrize("terminal", ["tmux", "plain"])
+    async def test_a_destination_folded_in_a_flag(self, terminal: str) -> None:
+        """At 18 columns the Destination's path takes lines of its own,
+        folded after 7 of its 12 regional indicators. tmux 3.4 draws the 7th,
+        alone in the last column, in no cell: it takes 2."""
+        played = _Played(_terminal(terminal, 18, 40))
+        executor = CommandExecutor(_Producer(CUT))
+        async with played.running([CUT]):
+            await played.until(lambda drawn: "Downloads: 1" in drawn)
+            parsed = ParsedCommand(raw="info 1", command="info", args=["1"])
+            played.dashboard._emit_feedback(await executor.execute(parsed, None))
+            lines = await played.until(lambda drawn: "Download #1:" in drawn)
+
+        start = lines.index("  Destination:")
+        cut = "" if terminal == "tmux" else FLAG[0]
+        assert lines[start + 1 : start + 3] == [
+            "/downloads/" + FLAG * 3 + cut,
+            " " + FLAG * 2 + "-b.bin",
+        ]
+
+    @pytest.mark.parametrize("terminal", ["tmux", "plain"])
+    async def test_a_flag_scrolled_off_the_input_line(self, terminal: str) -> None:
+        """The text and the cursor's cell after it are 31 cells: the input
+        line scrolls 1, which hides 🇯🇵's first regional indicator."""
+        letters = "abcdefghijklmnopqrstuvwx"
+        played = _Played(_terminal(terminal, 30, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(FLAG + FRANCE + GERMANY + letters)
+            typed = await played.until(lambda drawn: drawn[-1].endswith(letters))
+            typed_at = played.terminal.x, played.terminal.y
+
+        assert typed[-1] == " " + FRANCE + GERMANY + letters
+        assert typed_at == (29, 23)
+
+
 # Line 6's name.
 THUMBS = THUMB * 3 + "-ok-long-name.bin"
 
@@ -655,6 +720,77 @@ class TestTheCellsPastAFlag:
 
         assert "".join(cell.char for cell in cells) == j + j + p + " "
         assert escapes == {0: "\x1b[1G\x1b[3X\x1b[3G", 1: "\x1b[1G", 3: "\x1b[4G"}
+
+    def test_a_run_that_starts_with_a_flags_second(self) -> None:
+        """A flag's second regional indicator, marked so in the text, starts
+        the line's run: its first is not on the line. It is a blank cell, in
+        its style, and the run pairs from the next."""
+        j, p = FLAG
+
+        cells, escapes = _laid([(f"bold {_SECOND}", p), ("", FLAG * 2 + "-")], 7)
+
+        assert "".join(cell.char for cell in cells) == " " + FLAG * 2 + "- "
+        assert cells[0].style.split()[:2] == ["bold", _SECOND]
+        assert escapes == {
+            0: "\x1b[1G",
+            1: "\x1b[2G\x1b[4X\x1b[4G",
+            3: "\x1b[2G",
+            5: "\x1b[6G",
+            6: "\x1b[7G",
+        }
+
+    def test_a_flags_second_after_its_first(self) -> None:
+        """Marked inside a run, it is written with its first, as one flag."""
+        cells, _ = _laid([("", "a" + FLAG[0]), (_SECOND, FLAG[1]), ("", "b")], 4)
+
+        assert [(cell.char, cell.width) for cell in cells] == [
+            ("a", 1),
+            (FLAG, 2),
+            ("", 0),
+            ("b", 1),
+        ]
+
+
+class TestTheSecondsMarked:
+    """Each flag's second regional indicator is marked in the text, so a line
+    whose run of flags a fold or a scroll cut knows where its flags start."""
+
+    def test_a_run_pairs_from_its_start(self) -> None:
+        text = "a" + FLAG + FLAG[0] + "b" + FLAG * 2
+
+        assert list(_seconds(text)) == [2, 6, 8]
+
+    def test_in_a_text_folded_in_a_flag(self) -> None:
+        """At 3 columns, ``ab🇯🇵🇯🇵`` folds after the first 🇯: the next line
+        starts with its 🇵, which keeps the text's style and takes the class."""
+        j, p = FLAG
+
+        lines = _lines(Console(), Text.from_markup("ab[bold]" + FLAG * 2), 3)
+
+        assert lines == [
+            [("", "ab"), ("bold", j)],
+            [(f"bold {_SECOND}", p), ("bold", j), (f"bold {_SECOND}", p)],
+        ]
+
+    def test_with_no_style(self) -> None:
+        lines = _lines(Console(), Text(FLAG), 1)
+
+        assert lines == [[("", FLAG[0])], [(_SECOND, FLAG[1])]]
+
+    def test_in_the_input_lines_text(self) -> None:
+        fragments = [("", "a" + FLAG + FLAG[0]), ("bold", FLAG[1])]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        marked = _MarkSeconds().apply_transformation(ti).fragments
+
+        assert "".join(text for _, text in marked) == "a" + FLAG * 2
+        assert [style.split() for style, _ in marked] == [
+            [],
+            [],
+            [_SECOND],
+            [],
+            ["bold", _SECOND],
+        ]
 
     def test_a_run_is_written_whole_when_one_flag_changed(self) -> None:
         """The run's cells and the one after it take a class named after the

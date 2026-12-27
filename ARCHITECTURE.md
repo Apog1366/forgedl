@@ -989,17 +989,38 @@ loop, prompt_toolkit's, and starts no thread beside it:
   new text went into another column and left old text. The app puts the regional
   indicators in prompt_toolkit's table of widths as 1 cell when it is imported
   (`_count_flags_as_rich_does`), so a flag counts 2 cells as it does to Rich.
-  Terminals do not agree either (tmux 3.4 draws 1 to 6 flags in a row in 2, 2, 4, 4,
-  4 and 6 cells), so in the output area each cell from a line's first regional
-  indicator on is written after a zero-width escape that moves the cursor to its
-  column, and a flag after one that first erases the cells it is given
-  (`_anchored`): prompt_toolkit writes the escape with its cell when the cell
-  changed. A terminal that draws a flag narrower leaves the rest of its cells blank;
-  one that draws it wider loses the flag under the text after it, not that text.
-  The table of widths is not prompt_toolkit's API: in a release without it, or with
-  one that cannot be updated, the app changes nothing there, a flag takes the cells
-  prompt_toolkit counts, and `_anchored`, which counts as prompt_toolkit does, still
-  writes each cell past it at its own column.
+  Terminals do not agree either. tmux 3.4 joins a regional indicator written with
+  the cursor right after a character of them into that character, whatever moved the
+  cursor there, while it holds fewer than 5: 1 to 6 flags written in a row take 2, 2,
+  4, 4, 4 and 6 cells, and a flag written beside one prompt_toolkit did not write
+  again went into its cells. Once `help` moved row #3 to row #2's line,
+  `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin` read `🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin`, 🇫🇷 left from
+  `mid-🇯🇵🇫🇷-a.bin`. So the output area's window and the input line's
+  (`_FlagWindow`) go over the screen prompt_toolkit drew them on (`_anchor_flags`).
+  In each line, each cell from
+  its first regional indicator on is written after a zero-width escape that moves the
+  cursor to its column (CHA). A run of regional indicators, paired into flags from its
+  start, is written from its last flag to its first (`_write_backwards`): its cells
+  hold the flags in that order, the escape before each flag moves the cursor to the
+  flag's own column, and the first one first erases the run's cells (ECH), so no flag
+  is written beside another's regional indicators. A flag's two regional indicators
+  are one character of the screen, in its first cell, as prompt_toolkit puts a wide
+  character, so it writes them one after the other: written apart, the second one in
+  the window's last column came after a carriage return and a move to that column,
+  which prompt_toolkit writes before that column. prompt_toolkit writes a cell, and
+  the escape before it, only when the cell changed; the run's cells and the cell
+  after it take a style class named after the run's place and text, so when one
+  changed all are written, and the escape before the cell after the run moves the
+  cursor back after it. A blank cell there takes the default colour, which is written
+  as no colour at all, so prompt_toolkit writes it also where it ends the line. A
+  terminal that draws a flag narrower leaves the rest of its cells blank; one that
+  draws it wider loses it under the text or the flag written after it, not that
+  text. tmux 3.4 shows only the first regional indicator of a flag in a line's last
+  two columns: prompt_toolkit turns wrapping off, and tmux then keeps its cursor in
+  the last column and joins nothing there. The table of widths is not prompt_toolkit's API: in a release without it, or
+  with one that cannot be updated, the app changes nothing there, a flag takes the
+  cells prompt_toolkit counts, and `_anchor_flags`, which counts as prompt_toolkit
+  does, still writes each cell past it at its own column.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the
@@ -1015,7 +1036,12 @@ loop, prompt_toolkit's, and starts no thread beside it:
   than its text and the cell after it (the cursor's, at its end) need past the
   window's width: a window wide enough shows the text from its start. prompt_toolkit
   keeps a window's sideways scroll while the cursor shows, so a window that grew, or a
-  short command from the history after a long one, hid the text's start (#154).
+  short command from the history after a long one, hid the text's start (#154). Its
+  window is a `_FlagWindow` too, whose flags are anchored once it is drawn, at the
+  columns its scroll leaves them in (#157). It wrote its flags one after the other,
+  and tmux 3.4 drew two in 2 cells: `download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin`
+  at 30 columns, after Home then End, read `...-in.bin89`, 2 old cells past the text,
+  and the cursor was 2 cells after its end.
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

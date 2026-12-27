@@ -56,7 +56,7 @@ from prompt_toolkit.layout.containers import (
 )
 from prompt_toolkit.layout.controls import BufferControl, UIContent, UIControl
 from prompt_toolkit.layout.layout import Layout
-from prompt_toolkit.layout.screen import Char
+from prompt_toolkit.layout.screen import Char, Screen, WritePosition
 from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console
@@ -210,17 +210,20 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # diff writes only the cells that changed and moves the cursor to them by the
 # cells it counts, so past a flag the terminal's cursor was elsewhere: with 22
 # downloads named 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin, a row's new number went into a
-# bar and its old name stayed. Terminals do not agree either: tmux 3.4 draws
-# 1 to 6 flags in a row in 2, 2, 4, 4, 4 and 6 cells. So prompt_toolkit now
-# counts a flag as Rich does, and in the output area each cell past a flag is
-# written at its own column (_anchored), however wide the terminal draws it.
+# bar and its old name stayed. So prompt_toolkit now counts a flag as Rich
+# does, and each cell past a flag is written at its own column.
+#
+# Terminals do not agree either. tmux 3.4 joins a regional indicator written
+# with the cursor right after a character of them into that character,
+# whatever moved the cursor there, while it holds fewer than 5: 1 to 6 flags
+# written in a row take 2, 2, 4, 4, 4 and 6 cells, and a flag written beside
+# one prompt_toolkit did not write again went into its cells. Once help moved
+# row #3 to row #2's line, 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin read 🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin,
+# 🇫🇷 left from mid-🇯🇵🇫🇷-a.bin. So a run of flags is written whole, from its
+# last flag to its first (_anchor_flags): none is written beside another.
 
 # The 26 regional indicators, A to Z.
 _REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
-
-# The style of a fragment prompt_toolkit writes as it is, in no cell, with the
-# cell after it.
-_ZERO_WIDTH_ESCAPE = "[ZeroWidthEscape]"
 
 
 def _count_flags_as_rich_does() -> None:
@@ -234,7 +237,8 @@ def _count_flags_as_rich_does() -> None:
     The table is not part of prompt_toolkit's API: in a release without it,
     or with one that cannot be updated so, nothing is changed, and a flag
     takes the cells prompt_toolkit counts. Each cell past it is still written
-    at its own column (:func:`_anchored`, which counts as prompt_toolkit does).
+    at its own column (:func:`_anchor_flags`, which counts as prompt_toolkit
+    does).
     """
     table = getattr(prompt_toolkit.utils, "_CHAR_SIZES_CACHE", None)
     update = getattr(table, "update", None)
@@ -247,43 +251,122 @@ def _count_flags_as_rich_does() -> None:
 _count_flags_as_rich_does()
 
 
-def _anchored(line: StyleAndTextTuples) -> StyleAndTextTuples:
-    """``line`` with each cell from its first regional indicator on written at
-    its own column, so the terminal's cursor is where prompt_toolkit counts it.
+def _flagged(char: Char) -> bool:
+    """Whether a screen's cell holds a regional indicator (with a character
+    of no cell merged into it, if any)."""
+    return char.char[:1] in _REGIONAL_INDICATORS
 
-    Before each such cell goes a zero-width escape that moves the cursor to
-    the cell's column (CHA); before a flag, one that also erases the cells
-    prompt_toolkit gives it (ECH), so a terminal that draws it narrower shows
-    no old text in them. prompt_toolkit writes the escape with the cell when
-    the cell changed. None goes between a flag's two regional indicators, so
-    a terminal joins them.
 
-    The output area starts at the terminal's first column: a cell's column in
-    its window is its column in the terminal.
+def _anchor_flags(screen: Screen, area: WritePosition) -> None:
+    """Make the terminal show the flags of the lines in ``area`` of
+    ``screen`` where prompt_toolkit counts them, however it draws a flag.
+
+    In each line, from its first regional indicator on:
+
+    * Each cell is written after a zero-width escape that moves the cursor to
+      its column (CHA), so the cursor is where prompt_toolkit counts it, also
+      past a flag the terminal drew in other cells than counted.
+    * A run of regional indicators, paired into flags from its start, is
+      written from its last flag to its first (:func:`_write_backwards`), so
+      no flag is written beside another's regional indicators, which tmux 3.4
+      would join it into.
+
+    prompt_toolkit writes a cell, and the escape before it, only when the cell
+    changed. The windows here span the terminal's width from its first column:
+    a cell's column on the screen is its column in the terminal.
     """
-    chars = [(style, char) for style, text, *_ in line for char in text]
-    if not any(char in _REGIONAL_INDICATORS for _, char in chars):
-        return line
-    anchored: StyleAndTextTuples = []
-    x = 0
-    flagged = False
-    i = 0
-    while i < len(chars):
-        glyph = chars[i : i + 1]
-        flag = chars[i][1] in _REGIONAL_INDICATORS
-        if flag:
-            flagged = True
-            if i + 1 < len(chars) and chars[i + 1][1] in _REGIONAL_INDICATORS:
-                glyph = chars[i : i + 2]
-        cells = sum(_cells(char) for _, char in glyph)
-        # A character of no cell is drawn in the cell before it.
-        if flagged and cells:
-            erase = f"\x1b[{cells}X" if flag else ""
-            anchored.append((_ZERO_WIDTH_ESCAPE, f"\x1b[{x + 1}G{erase}"))
-        anchored.extend(glyph)
-        x += cells
-        i += len(glyph)
-    return anchored
+    left, right = area.xpos, area.xpos + area.width
+    for y in range(area.ypos, area.ypos + area.height):
+        row = screen.data_buffer[y]
+        flags = [x for x, char in row.items() if left <= x < right and _flagged(char)]
+        if not flags:
+            continue
+        escapes = screen.zero_width_escapes[y]
+        cells = []
+        x = min(flags)
+        while x < right:
+            cells.append(x)
+            x += row[x].width or 1
+        i = 0
+        while i < len(cells):
+            end = i
+            while end < len(cells) and _flagged(row[cells[end]]):
+                end += 1
+            if end == i:
+                escapes[cells[i]] = f"\x1b[{cells[i] + 1}G" + escapes[cells[i]]
+                i += 1
+                continue
+            after = cells[end] if end < len(cells) else None
+            _write_backwards(row, escapes, cells[i:end], after)
+            i = end
+
+
+def _write_backwards(
+    row: dict[int, Char], escapes: dict[int, str], run: list[int], after: int | None
+) -> None:
+    """Have prompt_toolkit write the regional indicators in the cells ``run``
+    of a screen's ``row`` from the last flag to the first.
+
+    The cells hold the flags in that order, and the escape before each flag
+    moves the cursor to its own column, the first one after erasing the run's
+    cells (ECH): each flag is written beside erased cells or a character that
+    is not one. A flag's two regional indicators are one character of the
+    screen, in their cells, as prompt_toolkit puts a wide character, so it
+    writes them one after the other and a terminal joins them: written apart,
+    the second one in the window's last column came after a carriage return
+    and a move to that column, which prompt_toolkit writes before that column.
+
+    The run's cells, and the cell ``after`` it, take a style class named after
+    the run's place and text, so prompt_toolkit writes all of them when one
+    changed, in that order: a flag it would not write again is not left beside
+    one it writes, and the escape before the cell after the run moves the
+    cursor back after it. A blank cell there is given the default colour, which
+    is written as no colour at all, so prompt_toolkit writes it also where it
+    ends the line, as it writes no blank cell of no style there. A run that
+    ends at the window's edge has no cell after it: prompt_toolkit moves the
+    cursor from the edge by a carriage return.
+    """
+    chars = {x: row[x] for x in run}
+    key = (run[0], tuple((char.char, char.style) for char in chars.values()))
+    tag = f" class:flags-{hash(key) & 0xFFFFFFFFFFFFFFFF:016x}"
+    end = run[-1] + (chars[run[-1]].width or 1)
+    erase = f"\x1b[{run[0] + 1}G\x1b[{end - run[0]}X"
+    slot = run[0]
+    for flag in reversed([run[i : i + 2] for i in range(0, len(run), 2)]):
+        style = chars[flag[0]].style + tag
+        glyph = Char("".join(chars[x].char for x in flag), style)
+        row[slot] = glyph
+        for x in range(slot + 1, slot + glyph.width):
+            row[x] = Char("", style)
+        move = f"\x1b[{flag[0] + 1}G"
+        escapes[slot] = (erase if slot == run[0] else "") + move + escapes[slot]
+        slot += glyph.width
+    if after is not None:
+        char = row[after]
+        style = char.style + tag
+        if char.char == " " and _plain(char.style):
+            style += " fg:default"
+        row[after] = Char(char.char, style)
+
+
+def _plain(style: str) -> bool:
+    """Whether ``style`` holds only classes and prompt_toolkit's own marks
+    (``[transparent]``), as a blank cell past a line's text does: a window
+    gives its last line the ``last-line`` class, which has no style."""
+    return all(part.startswith(("class:", "[")) for part in style.split())
+
+
+class _FlagWindow(Window):
+    """A window whose flags the terminal shows where prompt_toolkit counts
+    them (:func:`_anchor_flags`)."""
+
+    def write_to_screen(
+        self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+    ) -> None:
+        super().write_to_screen(
+            screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+        )
+        _anchor_flags(screen, write_position)
 
 
 # ---------------------------------------------------------------------------
@@ -461,8 +544,8 @@ class _ScreenControl(UIControl):
     columns with ``COLUMNS=200``, verify's SHA-256 lost its last 14 digits.
     A line prompt_toolkit counts wider than the window is then split where the
     window wraps it (:func:`_wrapped`, #154), so each line here is one line of
-    the window. Past a flag, each cell is written at its own column
-    (:func:`_anchored`, #157). The download rows are made for the window's
+    the window. Its window writes each cell past a flag at its own column
+    (:class:`_FlagWindow`, #157). The download rows are made for the window's
     width: their name column leaves room for a running download's speed, so
     a row takes one line (#157).
 
@@ -527,7 +610,7 @@ class _ScreenControl(UIControl):
             (shown.heading, heading),
             (True, answers[len(answers) - shown.answers :]),
         ]
-        return [_anchored(line) for show, lines in parts if show for line in lines]
+        return [line for show, lines in parts if show for line in lines]
 
     def preferred_height(
         self, width, max_available_height, wrap_lines, get_line_prefix
@@ -544,7 +627,7 @@ class _ScreenControl(UIControl):
         return UIContent(get_line=line, line_count=max(len(lines), 1))
 
 
-class _InputLine(Window):
+class _InputLine(_FlagWindow):
     """The input line: the command being typed, one line, scrolled sideways
     when it is wider than the window, so the cursor shows.
 
@@ -554,6 +637,13 @@ class _InputLine(Window):
     pressed (#154). It now scrolls no more than the text and the cell after
     it, the cursor's at its end, need past the window's width: a window wide
     enough shows the text from its start, and a wider one more of a long text.
+
+    A flag in it shows where prompt_toolkit counts it, as in the output area
+    (#157): its two flags written one after the other, tmux 3.4 drew both in
+    2 cells, so ``download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin`` at 30
+    columns, after Home then End, read ``...-in.bin89``, 2 old cells past the
+    text, and the cursor was 2 cells after its end. Its flags are anchored
+    once it is drawn, at the columns its scroll leaves them in.
     """
 
     def __init__(self, buffer: Buffer) -> None:
@@ -1161,11 +1251,12 @@ class InteractiveDashboard:
         count a character's cells otherwise than Rich, the rest of the line
         goes on the next, as the window would wrap it (#141), and is counted
         (#154). In a window too short for all of it, the parts give way in one
-        order (#150, :func:`_giving_way`).
+        order (#150, :func:`_giving_way`). A flag shows where prompt_toolkit
+        counts it (#157, :class:`_FlagWindow`).
         """
         snapshot: AppSnapshot = self.state.snapshot
         screen = self._screen(snapshot)
-        return Window(_ScreenControl(self._console, screen), wrap_lines=True)
+        return _FlagWindow(_ScreenControl(self._console, screen), wrap_lines=True)
 
     # -- rendering (single render owner) --------------------------------
     def _screen(self, snapshot: AppSnapshot) -> _Screen:

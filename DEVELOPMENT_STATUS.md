@@ -207,11 +207,13 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   newest downloads and the count stay on the screen, and a line says how many earlier
   downloads are not shown (#150), also when a name has flags (🇯🇵), which took more
   cells to prompt_toolkit than to Rich (#154).
-- A row whose name has flags shows its own name, bar and percentage after other rows
-  move, also in a terminal that draws flags in other cells than counted, as tmux 3.4
-  does (#157).
+- A row whose name has flags shows its own name, flags, bar and percentage after other
+  rows move, also in a terminal that draws flags in other cells than counted or joins
+  a flag written beside another, as tmux 3.4 does (#157).
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
+  A text with flags shows as typed, with no old text after it, also in tmux 3.4
+  (#157).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

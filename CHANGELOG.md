@@ -651,6 +651,18 @@ is made.
   sent to the service as a URL, and the answer was `Added 0 download(s).` (1 with the
   URL) and `Error: Invalid URL: only HTTP and HTTPS URLs are supported`, naming neither
   the option nor what was missing (#157).
+- The interactive app shows each row's own flags after rows move. tmux 3.4 joins a
+  flag written beside another into its cells, and prompt_toolkit writes only the cells
+  that changed: with downloads `x.bin`, `mid-🇯🇵🇫🇷-a.bin` and
+  `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin` at 80x24 in tmux 3.4, after `help` row #3 read
+  `🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin`, row #2's 🇫🇷 among its own. A run of flags is now
+  written whole when one of them changes, from its last flag to its first, so none is
+  written beside another, and tmux 3.4 shows each flag in its own cells (#157).
+- The interactive app's input line shows a text with flags as typed. It wrote them
+  one after the other, and tmux 3.4 drew two in 2 cells: with
+  `download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin` typed at 30 columns, Home then End
+  showed `...-in.bin89`, 2 old cells past the text, and the cursor 2 cells after its
+  end. Its flags are now written as the output area's are (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -31,7 +31,8 @@ brings about.
 Every pull request adds one line under `## [Unreleased]` in `CHANGELOG.md`, in the
 section that fits it (`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` or
 `Security`; a section is added when it is not there yet). The line says what changed
-for someone who uses or works on ForgeDL, and ends with its issue: `(#N)`. A pull
+for someone who uses or works on ForgeDL, and ends with its issue, one of
+[smm13344331/forgedl](https://github.com/smm13344331/forgedl): `(#N)`. A pull
 request with no line is not ready for review.
 
 ## Making a release

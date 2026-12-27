@@ -17,6 +17,7 @@ draws a flag in as many cells as the test says: terminals do not agree (tmux
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import re
 from types import MappingProxyType
@@ -27,14 +28,21 @@ import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+from prompt_toolkit.layout.screen import Char, Screen, WritePosition
 from prompt_toolkit.output.vt100 import Vt100_Output
+from rich.cells import cell_len
 
 from forgedl.interactive.app import (
     CommandExecutor,
-    _anchored,
+    InteractiveDashboard,
+    _anchor_flags,
     _cells,
     _count_flags_as_rich_does,
+    _FlagWindow,
 )
+from forgedl.interactive.app_state import AppSnapshot, AppState
 from forgedl.interactive.command_interface import ParsedCommand
 
 from .test_app_screen import (
@@ -44,6 +52,7 @@ from .test_app_screen import (
     _Producer,
     _text,
     _until,
+    _view,
     info,
     row,
 )
@@ -154,6 +163,62 @@ class _Vt:
             line[x] = " "
 
 
+class _Tmux(_Vt):
+    """A terminal ``columns`` by ``rows`` that draws regional indicators as
+    tmux 3.4 does.
+
+    One takes 2 cells. One written with the cursor right after a character of
+    regional indicators is joined into it, whatever moved the cursor there,
+    while that character holds fewer than 5: a flag written beside another
+    goes into the other's cells, and the cells it was written over keep what
+    they held. 6 flags written one after the other take 6 cells (5 regional
+    indicators, 5, then 2), and a flag written beside an old one that was not
+    redrawn joins it. As prompt_toolkit has it, a line does not wrap: one
+    that does not fit in the cells left is not drawn, and the cursor stays in
+    the last column, so a flag in the last two columns shows only its first
+    regional indicator.
+    """
+
+    # The regional indicators a character holds at most.
+    MOST = 5
+
+    def __init__(self, columns: int, rows: int) -> None:
+        super().__init__(columns, rows, flag=2)
+
+    def _put(self, char: str) -> None:
+        if char not in REGIONAL_INDICATORS:
+            super()._put(char)
+            return
+        line = self.cells[self.y]
+        left = self._left()
+        if (
+            left is not None
+            and len(line[left]) < self.MOST
+            and set(line[left]) <= REGIONAL_INDICATORS
+        ):
+            line[left] += char
+            return
+        if self.x + 2 > self.columns:
+            return
+        self._erase(self.y, self.x, self.x + 2)
+        line[self.x], line[self.x + 1] = char, ""
+        self.x = min(self.x + 2, self.columns - 1)
+
+    def _left(self) -> int | None:
+        """The first cell of the character that ends right before the
+        cursor: none when the cursor is in a character."""
+        line, x = self.cells[self.y], min(self.x, self.columns)
+        start = x - 1
+        if start > 0 and line[start] == "":
+            start -= 1
+        if start < 0 or line[start] == "":
+            return None
+        end = start + 1
+        while end < self.columns and line[end] == "":
+            end += 1
+        return start if end == x else None
+
+
 class _Stdout:
     """Where the app's terminal output goes: what it wrote, kept."""
 
@@ -188,13 +253,13 @@ def _seen(line: str, flag: int) -> str:
     return "".join(line.split())
 
 
-async def _played(flag: int) -> list[list[str]]:
+async def _played(flag: int | str) -> list[list[str]]:
     """The issue's way to see it, played on a terminal that draws a flag in
-    ``flag`` cells: its lines at the start, after ``verify 1`` and after
-    ``info 2``."""
+    ``flag`` cells, or as tmux 3.4 does (``"tmux"``): its lines at the start,
+    after ``verify 1`` and after ``info 2``."""
     stdout = _Stdout()
     output = Vt100_Output(stdout, lambda: Size(rows=24, columns=80), term="xterm")
-    terminal = _Vt(80, 24, flag)
+    terminal = _Tmux(80, 24) if flag == "tmux" else _Vt(80, 24, flag)
     executor = CommandExecutor(_Producer(FLAGS))
     frames = []
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
@@ -236,23 +301,25 @@ class TestTheIssuesWayToSeeIt:
     """22 downloads named 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin at 80x24, then
     ``verify 1`` and ``info 2``: each row shows its own name, bar and
     percentage, on a terminal that draws a flag in fewer cells than
-    prompt_toolkit counts, as many or more."""
+    prompt_toolkit counts, as many or more, and on one that joins flags
+    written beside each other, as tmux 3.4 does."""
 
-    @pytest.mark.parametrize("flag", [1, 2, 4])
-    async def test_each_row_shows_its_own_name(self, flag: int) -> None:
+    @pytest.mark.parametrize("flag", [1, 2, 4, "tmux"])
+    async def test_each_row_shows_its_own_name(self, flag: int | str) -> None:
         frames = await _played(flag)
 
+        cells = 2 if flag == "tmux" else flag
         for lines in frames:
             rows = _rows(lines)
             assert 22 in rows
             for number, line in rows.items():
-                assert _seen(line, flag) == _seen(row(number, FLAGS), flag), lines
-                if flag == 2:
+                assert _seen(line, cells) == _seen(row(number, FLAGS), cells), lines
+                if cells == 2:
                     assert line == row(number, FLAGS)
         start = frames[2].index("Download #2:")
         answer = frames[2][start : start + 7]
-        assert [_seen(line, flag) for line in answer] == [
-            _seen(line, flag) for line in info(2, FLAGS)
+        assert [_seen(line, cells) for line in answer] == [
+            _seen(line, cells) for line in info(2, FLAGS)
         ]
 
     async def test_the_rows_after_verify_1(self) -> None:
@@ -267,46 +334,204 @@ class TestTheIssuesWayToSeeIt:
         assert "trip-22.bin" in info_2[22]
 
 
+FRANCE = "\U0001f1eb\U0001f1f7"  # 🇫🇷
+# The QA digest's names: rows with flags among them, as many as are not.
+NAMES = ["x.bin", "mid-" + FLAG + FRANCE + "-a.bin", FLAG * 6 + "-b.bin"]
+
+
+def _named(download_id: int, name: str, column: int) -> str:
+    """Download #``download_id``'s row, named ``name`` in a column ``column``
+    cells wide."""
+    padded = name + " " * (column - cell_len(name))
+    return f"  #{download_id:<4} {padded} completed   {'#' * 20} 100.0%"
+
+
+class _Played:
+    """The app run with a completed download named each of the names given,
+    its output played on ``terminal``."""
+
+    def __init__(self, terminal: _Tmux) -> None:
+        self.terminal = terminal
+        self.size = Size(rows=terminal.rows, columns=terminal.columns)
+        self.stdout = _Stdout()
+        self.dashboard: InteractiveDashboard | None = None
+
+    @contextlib.asynccontextmanager
+    async def running(self, names: list[str]):
+        state = AppState()
+        views = tuple(_view(i, name) for i, name in enumerate(names, 1))
+        state.publish(AppSnapshot(downloads=views))
+        state.set_connection(service_connected=True)
+        output = Vt100_Output(self.stdout, lambda: self.size, term="xterm")
+        with (
+            create_pipe_input() as pipe,
+            create_app_session(input=pipe, output=output),
+        ):
+            self.pipe = pipe
+            self.dashboard = InteractiveDashboard(
+                app_state=state, executor=CommandExecutor(None)
+            )
+            task = asyncio.ensure_future(self.dashboard.run_async())
+            try:
+                yield self
+            finally:
+                self.dashboard._request_exit(None)
+                await asyncio.wait_for(task, 5.0)
+
+    def drawn(self) -> list[str]:
+        """The lines of the app's last screen, as prompt_toolkit keeps it."""
+        app = self.dashboard.app if self.dashboard else None
+        screen = app.renderer._last_screen if app else None
+        return _text(screen, self.size.columns, self.size.rows) if screen else []
+
+    async def until(self, predicate) -> list[str]:
+        """Wait for the app to draw a screen whose lines ``predicate`` holds
+        for, then play what it wrote: the terminal's lines."""
+        await _until(lambda: predicate(self.drawn()))
+        await asyncio.sleep(0.1)
+        self.terminal.play(self.stdout.take())
+        return self.terminal.lines()
+
+
+class TestRowsThatMove:
+    """Line 4 of the QA digest: x.bin, mid-🇯🇵🇫🇷-a.bin and
+    🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin at 80x24 in tmux 3.4, then help. Row #3 moved
+    to row #2's line, and read '🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin': a flag
+    written beside one prompt_toolkit did not redraw went into its cells."""
+
+    async def test_each_row_shows_its_own_flags(self) -> None:
+        played = _Played(_Tmux(80, 24))
+        async with played.running(NAMES):
+            start = await played.until(lambda drawn: "Downloads: 3" in drawn)
+            played.pipe.send_text("help\r")
+            helped = await played.until(lambda drawn: "Navigation:" in drawn)
+
+        rows = [_named(i, name, 18) for i, name in enumerate(NAMES, 1)]
+        assert start[3:7] == [*rows, "Downloads: 3"]
+        assert helped[3:6] == ["2 earlier downloads not shown", rows[2], "Downloads: 3"]
+
+
+def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:
+    """A line of ``fragments`` as a flag window ``width`` cells wide puts it
+    on a screen: its cells and the escapes written before them."""
+    screen = Screen()
+    _FlagWindow(FormattedTextControl(fragments)).write_to_screen(
+        screen, MouseHandlers(), WritePosition(0, 0, width, 1), "", False, None
+    )
+    return [screen.data_buffer[0][x] for x in range(width)], dict(
+        screen.zero_width_escapes[0]
+    )
+
+
+def _tag(char: Char) -> str:
+    """The class a cell of a run of flags, or the one after it, takes."""
+    return next(part for part in char.style.split() if part.startswith("class:flags"))
+
+
 class TestTheCellsPastAFlag:
     """Each cell from a line's first regional indicator on is written at its
-    own column; none past it is anchored where the line has none."""
+    own column; none is where the line has none."""
 
     def test_a_line_without_a_flag_is_kept(self) -> None:
-        line = [("bold", "  #1 "), ("", "file.bin")]
+        cells, escapes = _laid([("bold", "  #1 "), ("", "file.bin")], 14)
 
-        assert _anchored(line) is line
+        assert escapes == {}
+        assert "".join(cell.char for cell in cells) == "  #1 file.bin "
+        assert {cell.style.split()[0] for cell in cells[:5]} == {"bold"}
+        assert "class:flags" not in "".join(cell.style for cell in cells)
 
     def test_each_cell_from_the_first_flag_on(self) -> None:
-        line = [("bold", "ab"), ("white", FLAG + "c"), ("", "d")]
+        cells, escapes = _laid([("bold", "ab"), ("white", FLAG + "c"), ("", "d")], 8)
 
-        assert _anchored(line) == [
-            ("bold", "a"),
-            ("bold", "b"),
-            ("[ZeroWidthEscape]", "\x1b[3G\x1b[2X"),
-            ("white", FLAG[0]),
-            ("white", FLAG[1]),
-            ("[ZeroWidthEscape]", "\x1b[5G"),
-            ("white", "c"),
-            ("[ZeroWidthEscape]", "\x1b[6G"),
-            ("", "d"),
+        assert escapes == {
+            2: "\x1b[3G\x1b[2X\x1b[3G",
+            4: "\x1b[5G",
+            5: "\x1b[6G",
+            6: "\x1b[7G",
+            7: "\x1b[8G",
+        }
+        assert "".join(cell.char for cell in cells) == "ab" + FLAG + "cd  "
+        assert cells[2].style.split()[0] == "white"
+        assert _tag(cells[2]) == _tag(cells[4])
+        assert "class:flags" not in cells[5].style
+
+    def test_a_run_is_written_from_its_last_flag_to_its_first(self) -> None:
+        """Its cells hold 🇫🇷 then 🇯🇵, each written at its own column: the
+        first after the run's cells are erased."""
+        cells, escapes = _laid([("", "a" + FLAG + FRANCE + "-")], 6)
+
+        assert "".join(cell.char for cell in cells) == "a" + FRANCE + FLAG + "-"
+        assert escapes == {1: "\x1b[2G\x1b[4X\x1b[4G", 3: "\x1b[2G", 5: "\x1b[6G"}
+
+    def test_a_flag_is_one_character_of_the_screen(self) -> None:
+        """Its regional indicators in its first cell, nothing in its second:
+        prompt_toolkit writes them one after the other, also where the second
+        cell is the window's last, before which it moves the cursor."""
+        cells, escapes = _laid([("", "a" + FLAG + FRANCE)], 5)
+
+        assert [(cell.char, cell.width) for cell in cells[1:]] == [
+            (FRANCE, 2),
+            ("", 0),
+            (FLAG, 2),
+            ("", 0),
         ]
+        assert escapes == {1: "\x1b[2G\x1b[4X\x1b[4G", 3: "\x1b[2G"}
 
     def test_flags_pair_from_the_start_of_a_run(self) -> None:
-        """Three regional indicators: a flag, then one alone, in 1 cell."""
+        """Three regional indicators: a flag, then one alone, written first."""
         j, p = FLAG
 
-        escapes = [text for style, text in _anchored([("", j + p + j)]) if "[" in style]
+        cells, escapes = _laid([("", j + p + j)], 4)
 
-        assert escapes == ["\x1b[1G\x1b[2X", "\x1b[3G\x1b[1X"]
+        assert "".join(cell.char for cell in cells) == j + j + p + " "
+        assert escapes == {0: "\x1b[1G\x1b[3X\x1b[3G", 1: "\x1b[1G", 3: "\x1b[4G"}
+
+    def test_a_run_is_written_whole_when_one_flag_changed(self) -> None:
+        """The run's cells and the one after it take a class named after the
+        run's place and text, so prompt_toolkit, which writes the cells that
+        changed, writes all of them, and none where nothing changed."""
+        before, _ = _laid([("", "a" + FLAG * 2 + "-")], 6)
+        again, _ = _laid([("", "a" + FLAG * 2 + "-")], 6)
+        after, _ = _laid([("", "a" + FLAG + FRANCE + "-")], 6)
+        moved, _ = _laid([("", "ab" + FLAG * 2 + "-")], 7)
+
+        def changed(old: list[Char], new: list[Char]) -> list[int]:
+            return [
+                x
+                for x, (o, n) in enumerate(zip(old, new, strict=False))
+                if (o.char, o.style) != (n.char, n.style)
+            ]
+
+        assert changed(before, again) == []
+        assert changed(before, after) == [1, 2, 3, 4, 5]
+        assert len({_tag(cell) for cell in before[1:6]}) == 1
+        assert _tag(moved[2]) != _tag(before[1])
+
+    def test_a_blank_cell_after_a_run_is_written(self) -> None:
+        """Where the run ends the line, the cell after it takes the default
+        colour, so prompt_toolkit writes it: it writes no blank cell of no
+        style past a line's text. One that is not blank keeps its style."""
+        ended, _ = _laid([("", "a" + FLAG)], 5)
+        followed, _ = _laid([("", "a" + FLAG), ("green", "b")], 5)
+
+        assert ended[3].char == " "
+        assert ended[3].style.split()[-2:] == [_tag(ended[1]), "fg:default"]
+        assert followed[3].style.split()[0] == "green"
+        assert followed[3].style.split()[-1] == _tag(followed[1])
 
     def test_a_wide_character_and_one_of_no_cell(self) -> None:
         """A CJK character takes 2 cells; an accent that combines takes none
         and gets no escape: it is drawn in the cell before it."""
         line = [("", FLAG + "日éx")]
 
-        escapes = [text for style, text in _anchored(line) if "[" in style]
+        _, escapes = _laid(line, 6)
 
-        assert escapes == ["\x1b[1G\x1b[2X", "\x1b[3G", "\x1b[5G", "\x1b[6G"]
+        assert escapes == {
+            0: "\x1b[1G\x1b[2X\x1b[1G",
+            2: "\x1b[3G",
+            4: "\x1b[5G",
+            5: "\x1b[6G",
+        }
 
 
 class TestWithoutPromptToolkitsTable:
@@ -318,11 +543,12 @@ class TestWithoutPromptToolkitsTable:
     @pytest.fixture
     def counted_by_wcwidth(self, monkeypatch):
         """prompt_toolkit's window counting a regional indicator as 2 cells,
-        as the wcwidth package does, and any other character here as 1."""
+        as the wcwidth package does, any other character here as 1, and a
+        text as its characters together, as prompt_toolkit counts one."""
         monkeypatch.setattr(
             prompt_toolkit.layout.screen,
             "get_cwidth",
-            lambda char: 2 if char in REGIONAL_INDICATORS else 1,
+            lambda text: sum(2 if char in REGIONAL_INDICATORS else 1 for char in text),
         )
         _cells.cache_clear()
         yield
@@ -341,10 +567,18 @@ class TestWithoutPromptToolkitsTable:
 
         _count_flags_as_rich_does()
 
-        assert _anchored([("", FLAG + "c")]) == [
-            ("[ZeroWidthEscape]", "\x1b[1G\x1b[4X"),
-            ("", FLAG[0]),
-            ("", FLAG[1]),
-            ("[ZeroWidthEscape]", "\x1b[5G"),
-            ("", "c"),
-        ]
+        # The line as prompt_toolkit's window puts it on the screen: a
+        # character of 2 cells, then nothing in its second cell.
+        screen = Screen()
+        row = screen.data_buffer[0]
+        for x, char in [(0, FLAG[0]), (2, FLAG[1]), (4, "c")]:
+            row[x] = Char(char, "")
+        row[1] = row[3] = Char("", "")
+        _anchor_flags(screen, WritePosition(0, 0, 6, 1))
+
+        assert [(row[x].char, row[x].width) for x in (0, 4)] == [(FLAG, 4), ("c", 1)]
+        assert dict(screen.zero_width_escapes[0]) == {
+            0: "\x1b[1G\x1b[4X\x1b[1G",
+            4: "\x1b[5G",
+            5: "\x1b[6G",
+        }

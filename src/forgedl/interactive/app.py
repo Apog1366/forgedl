@@ -240,6 +240,13 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # prompt_toolkit counts a skin tone as Rich does too (Rich 13 counts 2), and
 # each cell past one is written at its own column, as past a flag.
 #
+# prompt_toolkit's window puts a character of no cell, as such a skin tone, in
+# a cell of its own before it merges it into the cell before, and the next
+# character is written over that cell. After a line's last character nothing
+# is: with info of a download named end👍🏽, its Destination read
+# .../end👍🏽🏽, the skin tone drawn again and joined to its emoji by tmux 3.4.
+# So that cell is emptied (_drop_strays).
+#
 # A run of regional indicators pairs into flags from its start in the text,
 # and a line's edge may cut it between a flag's two: where a word too long
 # for a line is folded, or where the input line's sideways scroll hides the
@@ -474,9 +481,32 @@ def _plain(style: str) -> bool:
     return all(part.startswith(("class:", "[")) for part in style.split())
 
 
+def _drop_strays(screen: Screen, area: WritePosition) -> None:
+    """Empty each cell in ``area`` of ``screen`` that holds a character of no
+    cell alone.
+
+    prompt_toolkit's window puts such a character in a cell of its own, then
+    merges it into the cell before, where it shows; the next character is
+    written over that cell. A cell nothing was written over, after a line's
+    last character, held it twice: a skin tone was drawn again after its
+    emoji. The cell is left as the window leaves one past a line's text.
+    """
+    left, right = area.xpos, area.xpos + area.width
+    for y in range(area.ypos, area.ypos + area.height):
+        row = screen.data_buffer[y]
+        strays = [
+            x
+            for x, char in row.items()
+            if left <= x < right and char.char and not char.width
+        ]
+        for x in strays:
+            del row[x]
+
+
 class _FlagWindow(Window):
     """A window whose flags and skin tones the terminal shows where
-    prompt_toolkit counts them (:func:`_anchor_flags`)."""
+    prompt_toolkit counts them (:func:`_anchor_flags`), with no character of
+    no cell left after a line's text (:func:`_drop_strays`)."""
 
     def write_to_screen(
         self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
@@ -484,6 +514,7 @@ class _FlagWindow(Window):
         super().write_to_screen(
             screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
         )
+        _drop_strays(screen, write_position)
         _anchor_flags(screen, write_position)
 
 

@@ -75,6 +75,7 @@ FLAGS = FLAG * 6 + "-trip-{:02}.bin"
 REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
 TONE = "\U0001f3fd"  # 🏽: a skin tone
 THUMB = "\U0001f44d" + TONE  # 👍🏽: a thumbs up with a skin tone
+ACCENT = "\N{COMBINING ACUTE ACCENT}"  # combines with the letter before it
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -644,6 +645,41 @@ class TestASkinTone:
             else:
                 shown = drawn[3] if tone == "tmux" else drawn[3].replace(TONE, "")
                 assert "".join(lines[3].split()) == "".join(shown.split())
+
+
+# Line 9's name: an emoji with a skin tone ends it.
+ENDED = "end" + THUMB
+
+
+class TestASkinToneAtALinesEnd:
+    """Line 9 of the QA digest: info of a download named end👍🏽 in tmux 3.4.
+    Its Destination read '/downloads/end👍🏽🏽': prompt_toolkit puts a skin
+    tone Rich 15 counts as no cell in a cell of its own before it merges it
+    into its emoji, and at a line's end nothing was written over that cell."""
+
+    @pytest.mark.parametrize("terminal", ["tmux", "plain"])
+    async def test_its_destination_shows_one_skin_tone(self, terminal: str) -> None:
+        played = _Played(_terminal(terminal, 80, 24))
+        executor = CommandExecutor(_Producer(ENDED))
+        async with played.running([ENDED]):
+            await played.until(lambda drawn: "Downloads: 1" in drawn)
+            parsed = ParsedCommand(raw="info 1", command="info", args=["1"])
+            played.dashboard._emit_feedback(await executor.execute(parsed, None))
+            lines = await played.until(lambda drawn: "Download #1:" in drawn)
+
+        assert "  Destination: /downloads/" + ENDED in lines
+
+    @pytest.mark.parametrize(
+        "text", ["a" + THUMB, "ae" + ACCENT], ids=["skin tone", "accent"]
+    )
+    def test_no_cell_holds_a_character_of_no_cell_alone(self, text: str) -> None:
+        """Merged into the cell before, as an accent that combines is, and in
+        no cell of its own; Rich 13 counts a skin tone as 2 cells, a
+        character of its own."""
+        cells, _ = _laid([("", text)], 6)
+
+        assert "".join(cell.char for cell in cells).rstrip() == text
+        assert all(cell.width or not cell.char for cell in cells)
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

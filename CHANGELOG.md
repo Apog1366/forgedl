@@ -684,6 +684,12 @@ is made.
   `🇵🇯🇵🇯 -b.bin` on its Destination's next line, and `🇯🇵🇫🇷🇩🇪` and 24 letters
   typed at 30 columns showed `🇵🇫🇷🇩 abc...`. The one left is now a blank cell, and
   the flags after it show whole (#157).
+- The interactive app shows a line that ends in an emoji with a skin tone with one
+  skin tone. prompt_toolkit puts a character of no cell, as Rich 15 counts a skin
+  tone, in a cell of its own before it merges it into the one before, and at a line's
+  end nothing was written over that cell: in tmux 3.4, `info` of a download named
+  `end👍🏽` showed its Destination as `/downloads/end👍🏽🏽`. That cell is now left
+  empty (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

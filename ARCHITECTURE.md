@@ -1044,7 +1044,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   after its cells are erased, with the cell after it, and each cell past it at its own
   column. A terminal that draws a skin tone in cells of its own loses one counted as
   no cell under the text after it, not that text; tmux 3.4, which joins a skin tone
-  into its emoji, leaves the 2 cells Rich 13 counts blank.
+  into its emoji, leaves the 2 cells Rich 13 counts blank. prompt_toolkit's window
+  puts a character of no cell in a cell of its own before it merges it into the cell
+  before, and the next character is written over that cell; after a line's last one
+  nothing is, so in tmux 3.4 `info` of a download named `end👍🏽` read
+  `/downloads/end👍🏽🏽`. `_FlagWindow` empties such a cell first (`_drop_strays`).
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

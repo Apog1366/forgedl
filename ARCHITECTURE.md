@@ -152,7 +152,8 @@ with aiohttp. The service makes one for its lifetime.
 
 `DownloadManager.download(download, config, site, owns_partial_file)`:
 
-1. refuses a URL that is not HTTP or HTTPS, and creates the destination's folder;
+1. refuses a URL that is not HTTP or HTTPS, or that names no host or a port past 65535
+   (`utils.http_url`, naming why), and creates the destination's folder;
 2. refuses a destination that is a folder (`IsADirectoryError`, `Destination is a
    folder, not a file`), and one that holds a non-empty file, unless the download has
    a validator (ETag or Last-Modified) to resume it with: `FileExistsError`, `File
@@ -248,6 +249,10 @@ ranges of the compressed stream instead of the file.
   connection and for each read) are retried. A server certificate that fails
   verification (self-signed, expired, another host's, an unknown CA's) is not: no
   retry passes it, so the download, or its chunk, fails at once (`no_retry_passes`).
+  Nor is a URL no request can be made to, as a redirect may give one with no host
+  (aiohttp's `InvalidURL`). A URL of a download with no host or a port past 65535
+  never gets as far as a request: `utils.http_url` refuses it, naming why, as the
+  CLI and `ADD_DOWNLOAD` refuse it (section 6.3).
 - A download retries `retry_attempts` (3) times, waiting 1 second, then
   `retry_backoff_base` (1.5) times longer each time, up to `retry_backoff_max` (30).
 - A chunk retries on its own, with the same waits. An attempt that kept new bytes does
@@ -264,6 +269,9 @@ ranges of the compressed stream instead of the file.
   when the server closes an https connection in its TLS handshake, as one that speaks
   only plain HTTP may; its cause reads `Connection closed in the TLS handshake (is it
   an HTTPS server?)`.
+- A redirect loop reads `Too many redirects: 10 from URL (is it a redirect loop?)`,
+  and a URL no request can be made to `Invalid URL: URL`, with aiohttp's reason when
+  it gives one: aiohttp's own texts are `0, message='', url=...` and the bare URL.
 - The failures a download expects are `EXPECTED_FAILURES`: `DownloadError`, aiohttp's
   errors, a timeout, `OSError` and `ValueError`. Any failure ends the download as
   failed, with its text in `error`; it never ends the caller. A cancellation (a pause,
@@ -401,8 +409,11 @@ the other connections are served meanwhile.
 
 ### 6.3 The downloads' tasks
 
-`ADD_DOWNLOAD` refuses a URL that is not HTTP or HTTPS (400, nothing recorded), as
-the CLI does before it sends one. It records the download as pending, gives it the
+`ADD_DOWNLOAD` refuses a URL that is not HTTP or HTTPS, or that names no host or a
+port past 65535 (400, naming why, nothing recorded: `Invalid URL: it names no host`),
+as the CLI does before it sends one, and records a URL as `utils.http_url` gives it: its
+scheme in lower case (`HTTP://` is `http://`, RFC 3986), with no spaces around it, the
+URL the downloader fetches. It records the download as pending, gives it the
 next id (one more than the highest), and starts it at once as an asyncio task of the
 service's loop (`download_tasks`); it publishes `added` and replies with the id and the
 destination it recorded (`output_path`).
@@ -765,7 +776,8 @@ imports no Rich, Typer or prompt_toolkit; what to print is the front end's.
 
 `cli.py` parses arguments, calls the API and prints. The helpers the CLI, the app and
 the service share (`get_database_path`, `get_next_download_id`, `filename_from_url`,
-`read_url_file`, and `format_time` for the times that `info` and `verify` show) are in
+`http_url`, `read_url_file`, and `format_time` for the times that `info` and `verify`
+show) are in
 `utils.py`, so the service imports nothing from `cli.py` and loads no Typer.
 `filename_from_url` gives one name in a folder: it splits the URL's path before it
 percent-decodes the last part, then keeps only what follows a `/` or `\` in it

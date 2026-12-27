@@ -586,6 +586,19 @@ is made.
   `-a` every one. It counted only the completed ones: with 1 verified and 2
   completed, `flush -c` said `Would delete 2 completed download record(s)` where
   `forgedl flush` listed 3 (#141).
+- A URL whose scheme has a capital letter (`HTTP://`, `Https://`) or with spaces
+  around it is downloaded, and recorded with its scheme in lower case and no spaces.
+  `download`, a URL file and the service took it, recorded it as typed, and the
+  download then failed at once, `Only HTTP and HTTPS URLs are supported`. `download`
+  of a URL that is not HTTP or HTTPS says `Invalid URL: only HTTP and HTTPS URLs are
+  supported`, as the service does (#148).
+- A download's failure names its cause. A redirect loop ended `Download failed after
+  4 attempts: 0, message='', url=...`; it says `Too many redirects: 10 from URL (is it
+  a redirect loop?)`. A URL that names no host (`https://:443/x`) or a port past
+  65535 (`http://host:99999/x`) was taken, retried 4 times, and ended naming only the
+  URL; `download`, a URL file and the service refuse it, `Invalid URL: it names no
+  host`, `Invalid URL: its port is not a number from 0 to 65535`, and record nothing.
+  A redirect to such a URL fails at once, `Invalid URL: URL` (#148).
 - The interactive app keeps the newest answer and downloads in view on a short window (#150).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

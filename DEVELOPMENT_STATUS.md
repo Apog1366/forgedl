@@ -73,6 +73,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - The file name taken from a URL is one name in its folder: an encoded slash (`%2F`),
   `..` or an absolute path in the URL never saves a file outside the folder (#84).
 - A connection error names the host, the port and the cause (#43).
+- A redirect loop says so, `Too many redirects: 10 from URL (is it a redirect
+  loop?)`, and a redirect to a URL no request can be made to says `Invalid URL` and
+  is not retried; they read `0, message='', url=...` and the bare URL (#148).
 - Chunk files follow `XDG_DATA_HOME`, beside the database, and a download paused with
   them in the old home folder moves them on resume (#43), then removes the old
   `chunks` and `forgedl` folders when it leaves them empty (#54).
@@ -121,6 +124,13 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
   failed as it started, `HTTP concurrency limit changed from 2 to 8` (#140).
 - `download` of a URL that is not HTTP or HTTPS is refused by the service too, for
   every client, and nothing is recorded (#124).
+- A URL whose scheme has a capital letter (`HTTP://`, `Https://`) or with spaces
+  around it downloads, recorded as fetched (`http://`, no spaces), from every client
+  and a URL file; it was recorded as typed and failed at once, `Only HTTP and HTTPS
+  URLs are supported` (#148).
+- A URL that names no host (`https://:443/x`) or a port past 65535 is refused by the
+  CLI and the service, naming why, and nothing is recorded; it was retried 4 times and
+  failed naming only the URL (#148).
 
 ### The event stream
 

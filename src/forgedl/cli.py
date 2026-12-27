@@ -33,7 +33,7 @@ from .downloader import DownloadManager  # noqa: F401  (tests patch cli.Download
 from .markup import escape as _escape
 from .models import ChunkStatus
 from .progress import DownloadProgress
-from .utils import format_time, is_http_url, read_url_file
+from .utils import format_time, http_url, read_url_file
 
 
 def _hide_flag_types() -> None:
@@ -654,11 +654,7 @@ def download(
         if input_file is not None:
             urls = read_url_file(input_file)
         else:
-            if not is_http_url(url):
-                raise ValueError(
-                    "Only valid HTTP and HTTPS URLs are supported."
-                )
-            urls = [url]
+            urls = [http_url(url)]
 
     except ValueError as exc:
         console.print(f"[red]Error:[/] {_escape(str(exc))}")

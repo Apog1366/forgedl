@@ -1,7 +1,10 @@
 # Changelog
 
 The upstream history up to 93e4ca3 (version 0.1.0, never released or tagged) has no
-entry here: the entries start with this fork's first change (#1).
+entry here: the entries start with the first change of the fork
+[smm13344331/forgedl] (#1). A bare `(#N)` in this changelog, the other docs, commit
+messages and code comments is an issue or pull request of [smm13344331/forgedl], and
+one of Apog1366/forgedl is written `Apog1366/forgedl#N`.
 
 Every notable change to ForgeDL is written here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ForgeDL follows
@@ -26,9 +29,9 @@ is made.
   a right-click "Download with ForgeDL", a switch for the browser's own downloads, a
   popup with Pause and Resume, the site's login passed after a one-time yes and kept
   in memory only, and each release signed for Firefox by CI (#22).
-- Upstream's `master` is merged into this fork, as of c7dcf04 (25 Dec 2026); where
-  upstream's changes conflict with this fork's work, this fork's is kept (#124). From
-  upstream:
+- Upstream's `master` is merged into [smm13344331/forgedl], as of c7dcf04
+  (25 Dec 2026); where upstream's changes conflict with [smm13344331/forgedl]'s
+  work, [smm13344331/forgedl]'s is kept (#124). From upstream:
   - At most `max_concurrent_files` downloads run at once; the others wait their turn,
     pending. A pause or a cancel takes one out of the line, a raised limit starts
     those that wait, and a stop leaves them paused, never started.
@@ -52,19 +55,23 @@ is made.
   Planned; `DEVELOPMENT_STATUS.md` says what works, what is known to be broken and
   how many tests there are; `README.md` and `COMMANDS.md` document every command and
   option `forgedl --help` shows (#11).
+- `CHANGELOG.md` and `DEVELOPMENT_STATUS.md` name [smm13344331/forgedl] where they
+  left it unnamed and say whose issues their bare `(#N)` numbers are, so they read
+  right in Apog1366/forgedl too; `RELEASING.md` says a changelog line's `(#N)` is an
+  issue of [smm13344331/forgedl] (#160).
 
 ### Removed
 
 - The legacy dashboard; one IPC client is left, in `forgedl.service` (#3).
-- Of upstream's `master`, these are not merged, as they conflict with this fork's
-  work (#124): its web interface (`frontend/`, `src/forgedl/web/`), built on the
-  event broadcast the typed stream replaced and serving an unauthenticated port; the
-  legacy dashboard, again, and its speed fixes; its speed and progress pipeline, its
-  pause and task bookkeeping, its threaded verify and database lock, and its
-  verification of every download as it completes; its `default_download_directory`
-  (a download without `-o` saves in the command's folder, #37); and
-  `DECISIONS.md`, `KNOWN_ISSUES.md` and `HOME_INVESTIGATION/`, about a design neither
-  tree has now.
+- Of upstream's `master`, these are not merged, as they conflict with
+  [smm13344331/forgedl]'s work (#124): its web interface (`frontend/`,
+  `src/forgedl/web/`), built on the event broadcast the typed stream replaced and
+  serving an unauthenticated port; the legacy dashboard, again, and its speed fixes;
+  its speed and progress pipeline, its pause and task bookkeeping, its threaded
+  verify and database lock, and its verification of every download as it completes;
+  its `default_download_directory` (a download without `-o` saves in the command's
+  folder, #37); and `DECISIONS.md`, `KNOWN_ISSUES.md` and `HOME_INVESTIGATION/`,
+  about a design neither tree has now.
 - `test_controlled_http_server_range_request`, merged from upstream into
   `tests/test_persistent_resume.py`: it served a byte range with aiohttp and fetched
   it with aiohttp's client, calling no ForgeDL code. The resume tests in that file
@@ -630,4 +637,5 @@ is made.
   draws flags in other cells (tmux 3.4 draws 6 in a row in 6) shows no other row's
   text (#157).
 
+[smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

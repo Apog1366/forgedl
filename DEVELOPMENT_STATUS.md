@@ -2,8 +2,11 @@
 
 What works, what is known to be broken, and the tests, on `main` as of the change
 that last updated this page (#11). The version is 0.1.0, not released yet.
-[CHANGELOG.md](CHANGELOG.md) lists every change since the fork began;
-[ARCHITECTURE.md](ARCHITECTURE.md) describes the code.
+[CHANGELOG.md](CHANGELOG.md) lists every change since the fork [smm13344331/forgedl]
+began; [ARCHITECTURE.md](ARCHITECTURE.md) describes the code. A bare `(#N)` on this
+page, in the other docs, commit messages and code comments is an issue or pull
+request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
+`Apog1366/forgedl#N`.
 
 ## Tests
 
@@ -286,9 +289,10 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - `uv.lock` is committed (#1); Dependabot proposes updates weekly (#18).
 - The version has one source, `pyproject.toml`; a changelog and a release guide
   (#18).
-- `main` holds upstream's `master` as of c7dcf04 (25 Dec 2026), merged with this
-  fork's work kept wherever the two conflict; the CHANGELOG's entries for #124, under
-  Added, Removed and Fixed, say what was kept, adapted and left out (#124).
+- [smm13344331/forgedl]'s `main` holds upstream's `master` as of c7dcf04 (25 Dec 2026),
+  merged with its own work kept wherever the two conflict; the CHANGELOG's
+  entries for #124, under Added, Removed and Fixed, say what was kept, adapted and
+  left out (#124).
 
 ## What is known to be broken
 
@@ -308,3 +312,5 @@ These have no issue yet:
 - What [ARCHITECTURE.md](ARCHITECTURE.md#14-planned) lists under Planned: the settings
   not yet used, a command that changes the settings while the service runs, checksums
   per chunk, and drawing the chunks in the app.
+
+[smm13344331/forgedl]: https://github.com/smm13344331/forgedl

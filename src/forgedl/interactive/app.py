@@ -56,10 +56,17 @@ from prompt_toolkit.layout.containers import (
 )
 from prompt_toolkit.layout.controls import BufferControl, UIContent, UIControl
 from prompt_toolkit.layout.layout import Layout
+from prompt_toolkit.layout.processors import (
+    Processor,
+    Transformation,
+    TransformationInput,
+)
 from prompt_toolkit.layout.screen import Char, Screen, WritePosition
+from prompt_toolkit.layout.utils import explode_text_fragments
 from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console
+from rich.style import Style
 from rich.text import Text
 
 from ..api import (
@@ -151,14 +158,16 @@ def _text_to_fragments(
     its lines wrapped at ``width`` cells."""
     fragments: list[tuple[str, str]] = []
     for segment in console.render(content, console.options.update_width(width)):
-        style_name = str(segment.style) if segment.style else ""
-        fragments.append((style_name, segment.text))
+        fragments.append((_fragment_style(segment.style), segment.text))
     return fragments
 
 
 def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTuples]:
     """``content`` laid out at ``width`` cells, as the lines it takes on the
-    screen."""
+    screen. Each flag's second regional indicator is marked first
+    (:func:`_marked`), so a line a word was folded in a flag of shows its run
+    of flags as the text pairs it."""
+    content = _marked(content)
     lines = list(split_lines(_text_to_fragments(console, content, width)))
     # Rich ends the text with a newline, after which no text is shown.
     if lines and not fragment_list_to_text(lines[-1]):
@@ -230,12 +239,28 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # alone on the next line, and its new text went 2 cells off per 👍🏽. So
 # prompt_toolkit counts a skin tone as Rich does too (Rich 13 counts 2), and
 # each cell past one is written at its own column, as past a flag.
+#
+# A run of regional indicators pairs into flags from its start in the text,
+# and a line's edge may cut it between a flag's two: where a word too long
+# for a line is folded, or where the input line's sideways scroll hides the
+# first. Paired from the line's start, every flag after the cut paired
+# wrong: with info of 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin at 18 columns, its Destination's
+# next line read 🇵🇯🇵🇯 -b.bin. So each flag's second regional indicator is
+# marked in the text (_marked, _MarkSeconds), and one that starts a line's
+# run is written as a blank cell, the run paired from the next: tmux 3.4
+# draws one alone in 2 cells, over the flag after it.
 
 # The 26 regional indicators, A to Z.
 _REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
 
 # The 5 skin tones, light to dark: 🏻 🏼 🏽 🏾 🏿.
 _SKIN_TONES = frozenset(map(chr, range(0x1F3FB, 0x1F400)))
+
+# The class of a flag's second regional indicator on the screen, and the mark
+# Rich keeps on it from the text to its segment.
+_SECOND = "class:flag-second"
+_SECOND_MARK = "flag-second"
+_SECOND_STYLE = Style.from_meta({_SECOND_MARK: True})
 
 
 def _count_as_rich_does() -> None:
@@ -268,10 +293,65 @@ def _count_as_rich_does() -> None:
 _count_as_rich_does()
 
 
+def _seconds(chars: Iterable[str]) -> Iterator[int]:
+    """The places among ``chars`` of each flag's second regional indicator: a
+    run of them pairs into flags from its start."""
+    run = 0
+    for i, char in enumerate(chars):
+        run = run + 1 if char in _REGIONAL_INDICATORS else 0
+        if run and not run % 2:
+            yield i
+
+
+def _marked(content: Text) -> Text:
+    """``content`` with each flag's second regional indicator marked: Rich
+    keeps the mark on its segment, which takes the class :data:`_SECOND`
+    (:func:`_fragment_style`), wherever the text is folded."""
+    seconds = list(_seconds(content.plain))
+    if not seconds:
+        return content
+    marked = content.copy()
+    for i in seconds:
+        marked.stylize(_SECOND_STYLE, i, i + 1)
+    return marked
+
+
+def _fragment_style(style: Style | None) -> str:
+    """A Rich segment's ``style`` as prompt_toolkit's style of its fragment:
+    a flag's second regional indicator, marked (:func:`_marked`), takes the
+    class :data:`_SECOND` too."""
+    if not style:
+        return ""
+    name = str(style)  # without the mark: Rich writes no meta in it
+    if not style.meta.get(_SECOND_MARK):
+        return name
+    # Rich names a style with no attribute "none", as the mark alone is.
+    return _SECOND if name == "none" else f"{name} {_SECOND}"
+
+
+class _MarkSeconds(Processor):
+    """Marks each flag's second regional indicator in the input line's text
+    with the class :data:`_SECOND`, as :func:`_marked` does in the output
+    area's."""
+
+    def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        fragments = explode_text_fragments(ti.fragments)
+        for i in list(_seconds(text for _, text, *_ in fragments)):
+            style, text, *rest = fragments[i]
+            fragments[i] = (f"{style} {_SECOND}", text, *rest)
+        return Transformation(fragments)
+
+
 def _flagged(char: Char) -> bool:
     """Whether a screen's cell holds a regional indicator (with a character
     of no cell merged into it, if any)."""
     return char.char[:1] in _REGIONAL_INDICATORS
+
+
+def _second(char: Char) -> bool:
+    """Whether a screen's cell holds a flag's second regional indicator: at
+    the start of a run of them, its first is not on the line."""
+    return _flagged(char) and _SECOND in char.style.split()
 
 
 def _toned(char: Char) -> bool:
@@ -293,6 +373,10 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
       written from its last flag to its first (:func:`_write_backwards`), so
       no flag is written beside another's regional indicators, which tmux 3.4
       would join it into. A cell with a skin tone is a run of its own.
+    * A run that starts with a flag's second regional indicator (:func:`_second`),
+      its first cut off by the line's edge, starts at the next: that one is
+      written as a blank cell, since tmux 3.4 draws a regional indicator
+      alone in 2 cells, over the flag after it.
 
     prompt_toolkit writes a cell, and the escape before it, only when the cell
     changed. The windows here span the terminal's width from its first column:
@@ -317,12 +401,15 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
         i = 0
         while i < len(cells):
             end = i
-            if _toned(row[cells[i]]):
+            char = row[cells[i]]
+            if _toned(char):
                 end += 1
-            else:
+            elif not _second(char):
                 while end < len(cells) and _flagged(row[cells[end]]):
                     end += 1
             if end == i:
+                if _second(char):
+                    row[cells[i]] = Char(" ", char.style)
                 escapes[cells[i]] = f"\x1b[{cells[i] + 1}G" + escapes[cells[i]]
                 i += 1
                 continue
@@ -674,13 +761,16 @@ class _InputLine(_FlagWindow):
     2 cells, so ``download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin`` at 30
     columns, after Home then End, read ``...-in.bin89``, 2 old cells past the
     text, and the cursor was 2 cells after its end. Its flags are anchored
-    once it is drawn, at the columns its scroll leaves them in.
+    once it is drawn, at the columns its scroll leaves them in. Each flag's
+    second regional indicator is marked in its text (:class:`_MarkSeconds`),
+    so where the scroll hides a flag's first, the flags after it pair as the
+    text does; paired from the cut, ``🇯🇵🇫🇷🇩🇪`` and 24 letters at 30 columns
+    read ``🇵🇫🇷🇩 abc...`` in tmux 3.4.
     """
 
     def __init__(self, buffer: Buffer) -> None:
-        super().__init__(
-            content=BufferControl(buffer=buffer), height=1, style="reverse"
-        )
+        control = BufferControl(buffer=buffer, input_processors=[_MarkSeconds()])
+        super().__init__(content=control, height=1, style="reverse")
         self._buffer = buffer
 
     def write_to_screen(

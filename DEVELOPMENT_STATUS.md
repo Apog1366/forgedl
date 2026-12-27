@@ -204,6 +204,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   prompt_toolkit than to Rich (#157).
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
+  Where it goes on between a flag's two regional indicators, the flags after them
+  show whole, also in tmux 3.4 (#157).
 - In a window too short for its list and answers, the end of the newest answer, the
   newest downloads and the count stay on the screen, and a line says how many earlier
   downloads are not shown (#150), also when a name has flags (🇯🇵), which took more
@@ -215,8 +217,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   (#157).
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
-  A text with flags shows as typed, with no old text after it, also in tmux 3.4
-  (#157).
+  A text with flags shows as typed, with no old text after it, also in tmux 3.4,
+  and so do the flags after one its sideways scroll cuts (#157).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

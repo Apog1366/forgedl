@@ -1017,7 +1017,18 @@ loop, prompt_toolkit's, and starts no thread beside it:
   draws it wider loses it under the text or the flag written after it, not that
   text. tmux 3.4 shows only the first regional indicator of a flag in a line's last
   two columns: prompt_toolkit turns wrapping off, and tmux then keeps its cursor in
-  the last column and joins nothing there. The table of widths is not prompt_toolkit's API: in a release without it, or
+  the last column and joins nothing there. A run of regional indicators pairs into
+  flags from its start in the text, and a line's edge may cut it between a flag's
+  two: where Rich folds a word too long for a line, where `_wrapped` splits a line,
+  or where the input line's sideways scroll hides the first. Paired from the line's
+  start, every flag after the cut paired wrong: in tmux 3.4, `info` of
+  `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin` at 18 columns read `🇵🇯🇵🇯 -b.bin` on its Destination's
+  next line. So each flag's second regional indicator is marked in the text: `_lines`
+  marks the output area's Rich text (`_marked`), whose segment keeps the mark and
+  takes the class `flag-second` (`_fragment_style`), and a processor marks the input
+  line's (`_MarkSeconds`). A run that starts with one (`_second`) starts at the next,
+  and that one is written as a blank cell in its style: tmux 3.4 draws a regional
+  indicator alone in 2 cells, over the flag after it. The table of widths is not prompt_toolkit's API: in a release without it, or
   with one that cannot be updated, the app changes nothing there, a flag takes the
   cells prompt_toolkit counts, and `_anchor_flags`, which counts as prompt_toolkit
   does, still writes each cell past it at its own column.
@@ -1054,7 +1065,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   columns its scroll leaves them in (#157). It wrote its flags one after the other,
   and tmux 3.4 drew two in 2 cells: `download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin`
   at 30 columns, after Home then End, read `...-in.bin89`, 2 old cells past the text,
-  and the cursor was 2 cells after its end.
+  and the cursor was 2 cells after its end. Where its scroll hides a flag's first
+  regional indicator, the flags after it pair as the text does (`_MarkSeconds`);
+  paired from the cut, `🇯🇵🇫🇷🇩🇪` and 24 letters typed at 30 columns read
+  `🇵🇫🇷🇩 abc...` in tmux 3.4.
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

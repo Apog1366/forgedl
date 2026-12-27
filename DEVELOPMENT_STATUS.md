@@ -201,7 +201,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   While a download runs, the names leave room for its speed in the window's width,
   so in a window of 70 columns or more each row takes one line, its speed at its end,
   also when its name has an emoji with a skin tone (👍🏽), which took 2 more cells to
-  prompt_toolkit than to Rich (#157).
+  prompt_toolkit than to Rich (#157). An emoji Unicode counts as 1 cell shows with its
+  skin tone (☝🏽), in the 2 cells tmux 3.4 draws it in (#157).
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
   Where it goes on between a flag's two regional indicators, the flags after them

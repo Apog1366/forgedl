@@ -690,6 +690,11 @@ is made.
   end nothing was written over that cell: in tmux 3.4, `info` of a download named
   `end👍🏽` showed its Destination as `/downloads/end👍🏽🏽`. That cell is now left
   empty (#157).
+- The interactive app shows an emoji that Unicode counts as 1 cell with a skin tone
+  (☝🏽 ✌🏽 ✍🏿 ⛹🏻). Rich 15 and prompt_toolkit counted it as 1 cell, tmux 3.4 draws it
+  in 2, and the cell after it, written at its counted column, erased it: a slow
+  download named `☝🏽-up-long-name-for-row.bin` at 80x24 in tmux 3.4 showed its row as
+  ` -up-long-name-for-…`. Such an emoji with a skin tone now takes 2 cells (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

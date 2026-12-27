@@ -40,7 +40,7 @@ from prompt_toolkit.layout.screen import Char, Screen, WritePosition
 from prompt_toolkit.output.vt100 import Vt100_Output
 from rich.cells import cell_len
 from rich.console import Console
-from rich.text import Text
+from rich.text import Span, Text
 
 from forgedl.interactive.app import (
     _SECOND,
@@ -49,10 +49,13 @@ from forgedl.interactive.app import (
     _anchor_flags,
     _cells,
     _count_as_rich_does,
+    _fit,
     _FlagWindow,
     _lines,
     _MarkSeconds,
+    _name_column,
     _seconds,
+    _widened_text,
 )
 from forgedl.interactive.app_state import AppSnapshot, AppState, DownloadView
 from forgedl.interactive.command_interface import ParsedCommand
@@ -76,6 +79,13 @@ REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
 TONE = "\U0001f3fd"  # 🏽: a skin tone
 THUMB = "\U0001f44d" + TONE  # 👍🏽: a thumbs up with a skin tone
 ACCENT = "\N{COMBINING ACUTE ACCENT}"  # combines with the letter before it
+# The emoji that take a skin tone and that Unicode and Rich count as 1 cell:
+# ☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐. tmux 3.4 draws each in 2.
+NARROW_BASES = frozenset(
+    "\U0000261d\U000026f9\U0000270c\U0000270d"
+    "\U0001f3cb\U0001f3cc\U0001f574\U0001f575\U0001f590"
+)
+VS16 = "\N{VARIATION SELECTOR-16}"  # the character before it as an emoji
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -92,8 +102,11 @@ class _Vt:
     whole flag, as a terminal does with a wide character, which takes 2 cells.
     A skin tone takes 2 cells of its own (``tone`` 4) or, as in tmux 3.4,
     goes into the wide character that ends right before the cursor, whatever
-    moved the cursor there (``tone`` 2).
+    moved the cursor there (``tone`` 2). It draws the characters of
+    :attr:`WIDE` in 2 cells, whatever Rich counts.
     """
+
+    WIDE: frozenset[str] = frozenset()
 
     def __init__(self, columns: int, rows: int, flag: int, tone: int = 2) -> None:
         self.columns, self.rows, self.flag, self.tone = columns, rows, flag, tone
@@ -176,10 +189,10 @@ class _Vt:
             return
         if char == TONE and self.tone == 2:
             left = self._left()
-            if left is not None and cell_len(line[left]) == 2:
+            if left is not None and self._width(left) == 2:
                 line[left] += char
                 return
-        cells = 2 if char == TONE or cell_len(char) == 2 else 1
+        cells = 2 if char == TONE or char in self.WIDE or cell_len(char) == 2 else 1
         if self.x + cells > self.columns:
             return
         self._erase(self.y, self.x, self.x + cells)
@@ -200,6 +213,13 @@ class _Vt:
         while end < self.columns and line[end] == "":
             end += 1
         return start if end == x else None
+
+    def _width(self, x: int) -> int:
+        """The cells the character in the cell ``x`` takes."""
+        line, end = self.cells[self.y], x + 1
+        while end < self.columns and line[end] == "":
+            end += 1
+        return end - x
 
     def _erase(self, y: int, start: int, end: int) -> None:
         """Erase the cells from ``start`` to ``end``, and the rest of each
@@ -227,8 +247,11 @@ class _Tmux(_Vt):
     redrawn joins it. As prompt_toolkit has it, a line does not wrap: one
     that does not fit in the cells left is not drawn, and the cursor stays in
     the last column, so a flag in the last two columns shows only its first
-    regional indicator.
+    regional indicator. An emoji that takes a skin tone takes 2 cells, also
+    one Unicode counts as 1, as ☝.
     """
+
+    WIDE = NARROW_BASES
 
     # The regional indicators a character holds at most.
     MOST = 5
@@ -574,13 +597,13 @@ class TestAFlagCutAtALinesEdge:
 THUMBS = THUMB * 3 + "-ok-long-name.bin"
 
 
-def _thumbs(downloaded: int, speed: float) -> DownloadView:
-    """Line 6's download, running: ``downloaded`` of its 1000 bytes, at
-    ``speed`` bytes a second."""
+def _thumbs(downloaded: int, speed: float, name: str = THUMBS) -> DownloadView:
+    """Line 6's download, or one named ``name``, running: ``downloaded`` of
+    its 1000 bytes, at ``speed`` bytes a second."""
     return DownloadView(
         id=1,
         url="http://127.0.0.1:9/thumbs.bin",
-        output_path=f"/downloads/{THUMBS}",
+        output_path=f"/downloads/{name}",
         status="downloading",
         downloaded_bytes=downloaded,
         total_bytes=1000,
@@ -680,6 +703,73 @@ class TestASkinToneAtALinesEnd:
 
         assert "".join(cell.char for cell in cells).rstrip() == text
         assert all(cell.width or not cell.char for cell in cells)
+
+
+# Line 10's name: an emoji Rich counts as 1 cell, with a skin tone.
+POINTING = "\U0000261d" + TONE  # ☝🏽: an index pointing up with a skin tone
+POINTED = POINTING + "-up-long-name-for-row.bin"
+
+
+def _toned_cells() -> int:
+    """The cells Rich counts ☝🏽 in, as the app lays it out: 2 since Rich 15,
+    with a variation selector 16 after ☝; 3 to Rich 13, which counts a skin
+    tone as 2 cells and not that selector."""
+    return 2 if cell_len(TONE) == 0 else 3
+
+
+class TestASkinToneOnANarrowEmoji:
+    """Line 10 of the QA digest: a slow download named
+    ☝🏽-up-long-name-for-row.bin at 80x24 in tmux 3.4. Its row read
+    ' -up-long-name-for-…': Rich 15 and prompt_toolkit counted ☝🏽 as 1
+    cell, tmux 3.4 drew it in 2, and the cell after it, written at its counted
+    column, erased it."""
+
+    async def test_its_row_shows_it(self) -> None:
+        """In its row, at the start of its name cut at 20 cells. Rich 13
+        leaves the third cell it counts blank."""
+        played = _Played(_Tmux(80, 24))
+        async with played.running([_thumbs(132, 12.3 * 1024, POINTED)]):
+            lines = await played.until(lambda drawn: "Downloads: 1" in drawn)
+            drawn = played.drawn()
+
+        cells = _toned_cells()
+        cut = POINTED[2 : 20 - cells + 1] + "…"
+        end = " downloading ##------------------  13.2% 12.3 KB/s"
+        shown = "  #1    " + POINTING + " " * (cells - 2) + cut + end
+        assert lines[3:5] == [shown, "Downloads: 1"]
+        assert drawn[3] == "  #1    " + POINTING + cut + end
+
+    @pytest.mark.parametrize("tone", range(0x1F3FB, 0x1F400))
+    @pytest.mark.parametrize("base", sorted(NARROW_BASES))
+    def test_each_takes_the_cells_rich_counts(self, base: str, tone: int) -> None:
+        """On the screen, one character with its skin tone, in as many cells
+        as Rich counts, which the cell after it is written past."""
+        toned = base + chr(tone)
+        line = _lines(Console(), Text("a" + toned + "b"), 7)
+
+        cells, escapes = _laid(line[0], 7)
+
+        counted = _toned_cells()
+        assert [(cell.char, cell.width) for cell in cells[: counted + 2]] == [
+            ("a", 1),
+            (toned, counted),
+            *[("", 0)] * (counted - 1),
+            ("b", 1),
+        ]
+        assert escapes[1] == f"\x1b[2G\x1b[{counted}X\x1b[2G"
+        assert escapes[counted + 1] == f"\x1b[{counted + 2}G"
+
+    def test_its_name_and_text_are_counted_so(self) -> None:
+        """The name column and a name cut to it count ☝🏽 as Rich lays it out,
+        and a text keeps its styles."""
+        assert _name_column([POINTED]) == _toned_cells() + 25
+        assert cell_len(_fit(POINTED, 20)) == 20
+        assert _fit(POINTED, 20).startswith(POINTING[0])
+
+        content = _widened_text(Text.from_markup(f"[bold]{POINTING}[/] x"))
+
+        assert content.plain.replace(VS16, "") == POINTING + " x"
+        assert content.spans == [Span(0, len(content.plain) - 2, "bold")]
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:
@@ -866,7 +956,7 @@ class TestTheSecondsMarked:
         erased, and with the cell after it. Since Rich 15, which counts a skin
         tone as no cell, a 👍🏽 is one character of the screen in 2 cells; with
         Rich 13's count, 2, the skin tone is a character of its own after the
-        thumbs up."""
+        thumbs up, written with it as one character in 4 cells."""
         cells, escapes = _laid([("", "a" + THUMB + "b")], 7)
 
         chars = [(cell.char, cell.width) for cell in cells]
@@ -878,13 +968,12 @@ class TestTheSecondsMarked:
             }
             assert _tag(cells[1]) == _tag(cells[3])
         else:
-            thumbs_up, tone = THUMB
-            assert chars == [("a", 1), (thumbs_up, 2), ("", 0), (tone, 2), ("", 0)] + [
+            assert chars == [("a", 1), (THUMB, 4)] + [("", 0)] * 3 + [
                 ("b", 1),
                 (" ", 1),
             ]
-            assert escapes == {3: "\x1b[4G\x1b[2X\x1b[4G", 5: "\x1b[6G", 6: "\x1b[7G"}
-            assert _tag(cells[3]) == _tag(cells[5])
+            assert escapes == {1: "\x1b[2G\x1b[4X\x1b[2G", 5: "\x1b[6G", 6: "\x1b[7G"}
+            assert _tag(cells[1]) == _tag(cells[5])
 
     def test_a_wide_character_and_one_of_no_cell(self) -> None:
         """A CJK character takes 2 cells; an accent that combines takes none

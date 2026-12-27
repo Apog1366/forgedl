@@ -212,6 +212,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   a flag written beside another, as tmux 3.4 does (#157).
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
+  A text with flags shows as typed, with no old text after it, also in tmux 3.4
+  (#157).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

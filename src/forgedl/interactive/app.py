@@ -627,7 +627,7 @@ class _ScreenControl(UIControl):
         return UIContent(get_line=line, line_count=max(len(lines), 1))
 
 
-class _InputLine(Window):
+class _InputLine(_FlagWindow):
     """The input line: the command being typed, one line, scrolled sideways
     when it is wider than the window, so the cursor shows.
 
@@ -637,6 +637,13 @@ class _InputLine(Window):
     pressed (#154). It now scrolls no more than the text and the cell after
     it, the cursor's at its end, need past the window's width: a window wide
     enough shows the text from its start, and a wider one more of a long text.
+
+    A flag in it shows where prompt_toolkit counts it, as in the output area
+    (#157): its two flags written one after the other, tmux 3.4 drew both in
+    2 cells, so ``download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin`` at 30
+    columns, after Home then End, read ``...-in.bin89``, 2 old cells past the
+    text, and the cursor was 2 cells after its end. Its flags are anchored
+    once it is drawn, at the columns its scroll leaves them in.
     """
 
     def __init__(self, buffer: Buffer) -> None:

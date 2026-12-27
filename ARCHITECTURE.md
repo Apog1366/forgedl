@@ -995,8 +995,9 @@ loop, prompt_toolkit's, and starts no thread beside it:
   4, 4, 4 and 6 cells, and a flag written beside one prompt_toolkit did not write
   again went into its cells. Once `help` moved row #3 to row #2's line,
   `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin` read `🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin`, 🇫🇷 left from
-  `mid-🇯🇵🇫🇷-a.bin`. So the output area's window (`_FlagWindow`) goes over the
-  screen prompt_toolkit drew it on (`_anchor_flags`). In each line, each cell from
+  `mid-🇯🇵🇫🇷-a.bin`. So the output area's window and the input line's
+  (`_FlagWindow`) go over the screen prompt_toolkit drew them on (`_anchor_flags`).
+  In each line, each cell from
   its first regional indicator on is written after a zero-width escape that moves the
   cursor to its column (CHA). A run of regional indicators, paired into flags from its
   start, is written from its last flag to its first (`_write_backwards`): its cells
@@ -1035,7 +1036,12 @@ loop, prompt_toolkit's, and starts no thread beside it:
   than its text and the cell after it (the cursor's, at its end) need past the
   window's width: a window wide enough shows the text from its start. prompt_toolkit
   keeps a window's sideways scroll while the cursor shows, so a window that grew, or a
-  short command from the history after a long one, hid the text's start (#154).
+  short command from the history after a long one, hid the text's start (#154). Its
+  window is a `_FlagWindow` too, whose flags are anchored once it is drawn, at the
+  columns its scroll leaves them in (#157). It wrote its flags one after the other,
+  and tmux 3.4 drew two in 2 cells: `download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin`
+  at 30 columns, after Home then End, read `...-in.bin89`, 2 old cells past the text,
+  and the cursor was 2 cells after its end.
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

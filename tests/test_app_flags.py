@@ -19,7 +19,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import os
 import re
+import signal
 from types import MappingProxyType
 
 import prompt_toolkit.layout.screen
@@ -184,6 +186,18 @@ class _Tmux(_Vt):
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows, flag=2)
+
+    def resize(self, columns: int) -> None:
+        """Make the terminal ``columns`` wide: a character cut at the new
+        edge is erased."""
+        for y, line in enumerate(self.cells):
+            if columns < self.columns:
+                self._erase(y, columns, self.columns)
+                del line[columns:]
+            else:
+                line.extend([" "] * (columns - self.columns))
+        self.columns = columns
+        self.x = min(self.x, columns)
 
     def _put(self, char: str) -> None:
         if char not in REGIONAL_INDICATORS:
@@ -392,6 +406,12 @@ class _Played:
         self.terminal.play(self.stdout.take())
         return self.terminal.lines()
 
+    def resize(self, columns: int) -> None:
+        """Make the terminal ``columns`` wide and tell the app (SIGWINCH)."""
+        self.terminal.resize(columns)
+        self.size = Size(rows=self.size.rows, columns=columns)
+        os.kill(os.getpid(), signal.SIGWINCH)
+
 
 class TestRowsThatMove:
     """Line 4 of the QA digest: x.bin, mid-🇯🇵🇫🇷-a.bin and
@@ -409,6 +429,62 @@ class TestRowsThatMove:
         rows = [_named(i, name, 18) for i, name in enumerate(NAMES, 1)]
         assert start[3:7] == [*rows, "Downloads: 3"]
         assert helped[3:6] == ["2 earlier downloads not shown", rows[2], "Downloads: 3"]
+
+
+class TestTheInputLine:
+    """Line 5 of the QA digest: 'download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin'
+    typed at 80x24 in tmux 3.4, the window narrowed to 30 columns, then Home
+    and End. The line read '...-in.bin89', 2 old cells past the text, the
+    cursor 2 cells after its end: the input line wrote its flags one after the
+    other, and tmux 3.4 drew both in 2 cells."""
+
+    async def test_the_end_of_a_url_with_flags(self) -> None:
+        tail = "127.0.0.1:18996/f/" + FLAG + FRANCE + "-in.bin"
+        url = "download http://" + tail
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("-in.bin"))
+            typed_at = played.terminal.x
+            played.resize(30)
+            # The first 30 cells of the line, until the app draws it again.
+            await played.until(lambda drawn: drawn[-1].endswith("-in.bin"))
+            played.pipe.send_text("\x1b[H")  # Home
+            home = await played.until(lambda drawn: drawn[-1].startswith("download"))
+            played.pipe.send_text("\x1b[F")  # End
+            end = await played.until(lambda drawn: drawn[-1].endswith("-in.bin"))
+            end_at = played.terminal.x, played.terminal.y
+
+        assert (typed[-1], typed_at) == (url, cell_len(url))
+        assert home[-1] == url[:30]
+        assert end[-1] == tail
+        assert end_at == (29, 23)
+
+    async def test_a_flag_typed_in_a_run_at_the_windows_edge(self) -> None:
+        """'download http://127.0.0.1:PORT/f/🇯🇵🇺🇸🇩🇪x' at 30 columns, the
+        cursor 3 to the left, then 🇮🇹 typed: the run of flags ends in the
+        window's last column. Each flag shows whole, but the last, of which
+        tmux 3.4 draws only its first regional indicator there: the first,
+        written last, came apart, the cursor moved to the last column before
+        its second regional indicator."""
+        usa, germany, italy = (
+            "\U0001f1fa\U0001f1f8",
+            "\U0001f1e9\U0001f1ea",
+            "\U0001f1ee\U0001f1f9",
+        )
+        start = "download http://127.0.0.1:18996/f/"
+        played = _Played(_Tmux(30, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(start + FLAG + usa + germany + "x")
+            await played.until(lambda drawn: drawn[-1].endswith("x"))
+            played.pipe.send_text("\x1b[D" * 3 + italy)  # Left 3 times
+            typed = await played.until(lambda drawn: italy in drawn[-1])
+            typed_at = played.terminal.x, played.terminal.y
+
+        assert typed[-1] == start[12:] + FLAG + usa + italy + germany[0]
+        assert typed_at == (28, 23)
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

@@ -286,8 +286,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - `uv.lock` is committed (#1); Dependabot proposes updates weekly (#18).
 - The version has one source, `pyproject.toml`; a changelog and a release guide
   (#18).
-- `main` holds upstream's `master` as of c7dcf04 (25 Dec 2026), merged with
-  [smm13344331/forgedl]'s work kept wherever the two conflict; the CHANGELOG's
+- [smm13344331/forgedl]'s `main` holds upstream's `master` as of c7dcf04 (25 Dec 2026),
+  merged with its own work kept wherever the two conflict; the CHANGELOG's
   entries for #124, under Added, Removed and Fixed, say what was kept, adapted and
   left out (#124).
 

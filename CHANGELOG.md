@@ -695,6 +695,13 @@ is made.
   in 2, and the cell after it, written at its counted column, erased it: a slow
   download named `☝🏽-up-long-name-for-row.bin` at 80x24 in tmux 3.4 showed its row as
   ` -up-long-name-for-…`. Such an emoji with a skin tone now takes 2 cells (#157).
+- The interactive app lines up the row of a download named with an emoji that a
+  zero-width joiner makes of a toned emoji and another (🏋🏽‍♀️ 🕵🏻‍♂️), as `download
+  -o` keeps it. The app took a cell more for it than Rich lays it out in: at 80x24 in
+  tmux 3.4, the row of a slow download `-o 🏋🏽‍♀️-mine.bin` had its `downloading` 1
+  column right of a slow plain download's, and a row as wide as the window wrapped its
+  last cell. Such an emoji now takes the 2 cells Rich counts and tmux 3.4 draws it in
+  (#167).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

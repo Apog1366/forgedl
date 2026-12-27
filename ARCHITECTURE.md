@@ -1064,6 +1064,16 @@ loop, prompt_toolkit's, and starts no thread beside it:
   as none, so nothing is widened; a skin tone in a cell of its own is written with the
   character before it, as one character of the screen in the cells counted, and tmux
   3.4 leaves the last of them blank.
+  A ZWJ (zero-width joiner) joins emoji into one: 🏋🏽‍♀️ is 🏋🏽, a ZWJ and ♀️. Rich
+  15 counts it as 2 cells, and tmux 3.4 draws it in 2: it puts the character after a
+  ZWJ into the one before, whatever moved the cursor there. A cell after 🏋🏽 put each
+  later column of its row 1 right: at 80x24 in tmux 3.4, the row of a slow download
+  `-o 🏋🏽‍♀️-mine.bin` had its `downloading` 1 column right of a plain row's (#167).
+  So `_widened` leaves an emoji a ZWJ goes on from as it is, and `_join_seconds` makes
+  a cell that ends with a ZWJ, which prompt_toolkit merged into it, take in the
+  character after it: the emoji is one character of the screen in the cells counted,
+  written whole, so ♀️ does not go into the second cell of 🏋🏽. Rich 13 counts
+  🏋🏽‍♀️ as 4 cells; tmux 3.4 leaves the last 2 blank.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

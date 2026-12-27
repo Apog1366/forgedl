@@ -261,6 +261,14 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # joins to it (_padded, _join_seconds). Rich 13 counts a skin tone as 2 cells
 # of its own; it is written with its emoji, as one character of the screen.
 #
+# A ZWJ (zero-width joiner) joins emoji into one: 🏋🏽‍♀️ is 🏋🏽, a ZWJ and ♀️.
+# Rich 15 counts it as 2 cells, and tmux 3.4 draws it in 2: it puts the
+# character after a ZWJ into the one before, whatever moved the cursor there.
+# So such an emoji is not widened, and its characters are one character of
+# the screen (_join_seconds): with a cell after 🏋🏽, the row of a download
+# named 🏋🏽‍♀️-mine.bin had its columns 1 right of the others, and ♀️ written
+# apart went into the second cell of 🏋🏽.
+#
 # A run of regional indicators pairs into flags from its start in the text,
 # and a line's edge may cut it between a flag's two: where a word too long
 # for a line is folded, or where the input line's sideways scroll hides the
@@ -292,10 +300,13 @@ _NARROW_BASES = frozenset(
 )
 # Variation selector 16: the character before it shows as an emoji.
 _VS16 = "\N{VARIATION SELECTOR-16}"
+# Zero-width joiner: joins the emoji on either side of it into one.
+_ZWJ = "\N{ZERO WIDTH JOINER}"
 _BASE = "[" + "".join(sorted(_NARROW_BASES)) + "]"
 _TONE = "[" + "".join(sorted(_SKIN_TONES)) + "]"
-# One of them right before a skin tone; one with VS16 between, as widened.
-_TONED_BASE = re.compile(f"{_BASE}(?={_TONE})")
+# One of them right before a skin tone that no ZWJ joins more to; one with
+# VS16 between, as widened.
+_TONED_BASE = re.compile(f"{_BASE}(?={_TONE}(?!{_ZWJ}))")
 _WIDENED = re.compile(f"({_BASE}){_VS16}({_TONE})")
 # The class of the cell after one widened, which is its second cell.
 _TONED_SECOND = "class:toned-second"
@@ -312,7 +323,8 @@ def _widened(text: str) -> str:
     """``text`` with VS16 between each emoji of :data:`_NARROW_BASES` and the
     skin tone right after it, where Rich then counts the two as 2 cells, as
     tmux 3.4 draws them; Rich 15 counts ☝🏽 as 1. Rich 13, which counts a
-    skin tone as 2 cells, does not count VS16: there the text is kept."""
+    skin tone as 2 cells, does not count VS16: there the text is kept. So is
+    an emoji a ZWJ goes on from, as 🏋🏽‍♀️, which Rich 15 counts as 2."""
     return _TONED_BASE.sub(
         lambda found: found[0] + _VS16 if _vs16_widens(found[0]) else found[0], text
     )
@@ -463,10 +475,16 @@ def _lone_tone(char: Char) -> bool:
 
 
 def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
-    """Join each cell of the class :data:`_TONED_SECOND` in ``row``, from
-    ``left`` to ``right``, to the emoji with a skin tone before it, as its
-    second cell (:func:`_padded`): the emoji is one character of the screen
-    in 2 cells, as prompt_toolkit puts a wide character."""
+    """Make each emoji in ``row``, from ``left`` to ``right``, one character
+    of the screen in the cells counted, as prompt_toolkit puts a wide
+    character:
+
+    * A cell of the class :data:`_TONED_SECOND` is the second cell of the
+      emoji with a skin tone before it (:func:`_padded`): it takes 2.
+    * A cell that ends with a ZWJ, which prompt_toolkit merged into it, takes
+      in the character after it, as the ZWJ joins them: 🏋🏽‍♀️ takes the cells
+      of 🏋🏽 and ♀️.
+    """
     seconds = [
         x
         for x, char in row.items()
@@ -478,6 +496,23 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
             wide = Char(emoji.char, emoji.style)
             wide.width = 2
             row[x - 1], row[x] = wide, Char("", emoji.style)
+    for x in sorted(x for x in row if left <= x < right):
+        emoji = row[x]
+        while emoji.char.endswith(_ZWJ) and emoji.width:
+            joined = row.get(x + emoji.width)
+            if (
+                x + emoji.width >= right
+                or joined is None
+                or not joined.char.strip()
+                or _flagged(joined)
+            ):
+                break
+            width = emoji.width + joined.width
+            emoji = Char(emoji.char + joined.char, emoji.style)
+            emoji.width = width
+            row[x] = emoji
+            for cell in range(x + 1, x + width):
+                row[cell] = Char("", emoji.style)
 
 
 def _anchor_flags(screen: Screen, area: WritePosition) -> None:

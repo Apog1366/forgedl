@@ -24,6 +24,7 @@ import io
 import os
 import re
 import signal
+from dataclasses import replace
 from types import MappingProxyType
 
 import prompt_toolkit.layout.screen
@@ -86,6 +87,7 @@ NARROW_BASES = frozenset(
     "\U0001f3cb\U0001f3cc\U0001f574\U0001f575\U0001f590"
 )
 VS16 = "\N{VARIATION SELECTOR-16}"  # the character before it as an emoji
+ZWJ = "\N{ZERO WIDTH JOINER}"  # joins the emoji on either side into one
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -249,6 +251,12 @@ class _Tmux(_Vt):
     the last column, so a flag in the last two columns shows only its first
     regional indicator. An emoji that takes a skin tone takes 2 cells, also
     one Unicode counts as 1, as ☝.
+
+    VS16 and a ZWJ go into the character that ends right before the cursor,
+    whatever moved the cursor there, and are dropped where none does. VS16
+    makes a character of 1 cell take 2, as ❤️, over the cell after it. A ZWJ
+    joins the character after it into the one before, which keeps its cells:
+    🏋🏽‍♀️ takes the 2 of 🏋🏽.
     """
 
     WIDE = NARROW_BASES
@@ -260,11 +268,18 @@ class _Tmux(_Vt):
         super().__init__(columns, rows, flag=2)
 
     def _put(self, char: str) -> None:
+        line, left = self.cells[self.y], self._left()
+        if char in (VS16, ZWJ) or (left is not None and line[left].endswith(ZWJ)):
+            if left is not None:
+                line[left] += char
+                if char == VS16 and self._width(left) == 1 and self.x < self.columns:
+                    self._erase(self.y, self.x, self.x + 1)
+                    line[self.x] = ""
+                    self.x += 1
+            return
         if char not in REGIONAL_INDICATORS:
             super()._put(char)
             return
-        line = self.cells[self.y]
-        left = self._left()
         if (
             left is not None
             and len(line[left]) < self.MOST
@@ -770,6 +785,64 @@ class TestASkinToneOnANarrowEmoji:
 
         assert content.plain.replace(VS16, "") == POINTING + " x"
         assert content.spans == [Span(0, len(content.plain) - 2, "bold")]
+
+
+FEMALE = "♀" + VS16  # ♀️: a female sign, as an emoji
+LIFTER = "\U0001f3cb" + TONE  # 🏋🏽: a person lifting weights, with a skin tone
+# 🏋🏽‍♀️: a woman lifting weights, with a skin tone: 🏋🏽 and ♀️ joined by a ZWJ.
+LIFTING = LIFTER + ZWJ + FEMALE
+
+
+def _column(cells: list[str], text: str) -> int:
+    """The column ``text`` starts at in a terminal's line of ``cells``."""
+    return next(
+        x for x in range(len(cells)) if "".join(cells[x : x + len(text)]) == text
+    )
+
+
+class TestAnEmojiJoinedByAZwj:
+    """Line 1 of #167's QA digest: ``download -o 🏋🏽‍♀️-mine.bin`` of a slow
+    URL, then a slow plain one, at 80x24 in tmux 3.4. Row #1's ``downloading``
+    was 1 column right of row #2's: the app put a cell after 🏋🏽, as after ☝🏽,
+    where Rich 15 counts the whole emoji, its ZWJ and ♀️ with it, as 2 cells,
+    and tmux 3.4 draws it in 2."""
+
+    async def test_its_row_lines_up(self) -> None:
+        """Rich 13 counts 🏋🏽‍♀️ as 4 cells: tmux 3.4 leaves the last 2 blank."""
+        mine = LIFTING + "-mine.bin"
+        plain = replace(_thumbs(132, 12.3 * 1024, "plain.bin"), id=2)
+        played = _Played(_Tmux(80, 24))
+        async with played.running([_thumbs(132, 12.3 * 1024, mine), plain]):
+            lines = await played.until(lambda drawn: "Downloads: 2" in drawn)
+            drawn = played.drawn()
+
+        end = " downloading ##------------------  13.2% 12.3 KB/s"
+        blank = " " * (cell_len(LIFTING) - 2)
+        assert lines[3:6] == [
+            "  #1    " + LIFTING + blank + "-mine.bin" + end,
+            "  #2    " + "plain.bin".ljust(cell_len(mine)) + end,
+            "Downloads: 2",
+        ]
+        assert drawn[3] == "  #1    " + LIFTING + "-mine.bin" + end
+        rows = played.terminal.cells[3:5]
+        assert [_column(cells, end) for cells in rows] == [8 + cell_len(mine)] * 2
+
+    def test_it_is_one_character_of_the_screen(self) -> None:
+        """In the cells Rich counts, written whole after they are erased: in
+        tmux 3.4, ♀️ written apart went into the second cell of 🏋🏽."""
+        counted = cell_len(LIFTING)
+        line = _lines(Console(), Text("a" + LIFTING + "b"), 8)
+
+        cells, escapes = _laid(line[0], 8)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 2]] == [
+            ("a", 1),
+            (LIFTING, counted),
+            *[("", 0)] * (counted - 1),
+            ("b", 1),
+        ]
+        assert escapes[1] == f"\x1b[2G\x1b[{counted}X\x1b[2G"
+        assert escapes[counted + 1] == f"\x1b[{counted + 2}G"
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

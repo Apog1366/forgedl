@@ -636,6 +636,14 @@ is made.
   cells, and each cell past a flag is written at its own column, so a terminal that
   draws flags in other cells (tmux 3.4 draws 6 in a row in 6) shows no other row's
   text (#157).
+- The interactive app's running download shows its speed at the end of its row at 80
+  columns. The name column was as wide as the longest name shown, up to 30 cells, so
+  once a name was over 21 cells each running row's speed went alone to the start of
+  the next line, and the row took two. While a download runs, the column now leaves
+  room for the widest speed (`1023.9 KB/s`) in the window's width: at 80 columns a
+  name is cut at 20 cells then, and a window of 70 columns or more shows each row on
+  one line. The column is never cut under 10 cells: under 70 columns the speed goes on
+  the next line (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

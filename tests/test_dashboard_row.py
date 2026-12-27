@@ -4,7 +4,8 @@ The row is Rich markup; these tests read its plain text, as the screen shows
 it. The bar is 20 cells in all (filled ``#``, blank ``-``) at every
 percentage, and only a running download shows a speed. The rows' file names
 take one column, as wide as the longest name shown, at most 30 cells (#117,
-#121).
+#121), and less in a window too narrow for it and a running download's speed
+(#157).
 """
 
 from __future__ import annotations
@@ -19,8 +20,11 @@ from rich.console import Console
 from rich.text import Text
 
 from forgedl.interactive.app import (
+    FILENAME_MIN_WIDTH,
     FILENAME_WIDTH,
     PROGRESS_BAR_WIDTH,
+    ROW_WIDTH,
+    SPEED_WIDTH,
     InteractiveDashboard,
 )
 from forgedl.interactive.app_state import AppSnapshot, AppState, DownloadView
@@ -83,6 +87,28 @@ def _rows(*views: DownloadView) -> list[str]:
 
 def _completed(name: str, download_id: int = 1) -> DownloadView:
     return _view(status="completed", downloaded=200, name=name, download_id=download_id)
+
+
+def _window(*views: DownloadView, columns: int, console: int | None = None) -> list[str]:
+    """The lines the app's output area shows for ``views`` in a window
+    ``columns`` cells wide and 24 lines high, drawn as the app draws it: Rich
+    lays the text out at the window's width, whatever its console's (#141),
+    which is ``console`` cells wide (by default as wide as the window)."""
+    dashboard = _dashboard(*views)
+    dashboard._console = Console(width=console or columns)
+    screen = Screen()
+    dashboard._render_output().write_to_screen(
+        screen,
+        MouseHandlers(),
+        WritePosition(xpos=0, ypos=0, width=columns, height=24),
+        parent_style="",
+        erase_bg=False,
+        z_index=None,
+    )
+    return [
+        "".join(screen.data_buffer[y][x].char for x in range(columns)).rstrip()
+        for y in range(24)
+    ]
 
 
 class TestBar:
@@ -274,21 +300,7 @@ class TestTerminalWidth:
     )
 
     def _screen(self, columns: int, console: int) -> list[str]:
-        dashboard = _dashboard(self.COMPLETED, self.RUNNING)
-        dashboard._console = Console(width=console)
-        screen = Screen()
-        dashboard._render_output().write_to_screen(
-            screen,
-            MouseHandlers(),
-            WritePosition(xpos=0, ypos=0, width=columns, height=24),
-            parent_style="",
-            erase_bg=False,
-            z_index=None,
-        )
-        return [
-            "".join(screen.data_buffer[y][x].char for x in range(columns)).rstrip()
-            for y in range(24)
-        ]
+        return _window(self.COMPLETED, self.RUNNING, columns=columns, console=console)
 
     @pytest.mark.parametrize("console", [80, 200])
     def test_a_running_row_shows_its_speed_at_80_columns(self, console: int) -> None:
@@ -304,3 +316,136 @@ class TestTerminalWidth:
     ) -> None:
         lines = self._screen(60, console)
         assert "  #1    a.bin   completed   #################### 100.0%" in lines
+
+
+def _running(
+    name: str, download_id: int = 1, speed: float = 2.7 * 1024 * 1024
+) -> DownloadView:
+    return _view(
+        downloaded=132, total=1000, speed=speed, name=name, download_id=download_id
+    )
+
+
+class TestTheNameColumnGivesWay:
+    """At 80 columns a running download's speed went alone to the first column
+    of the next line once a name shown was over 21 cells, and every running row
+    took two lines: the name column was as wide as the longest name, up to 30
+    cells (#121), and a row 48 cells and that column before its speed (#157).
+    The column now gives way to the window's width: while a download runs it
+    leaves room for the widest speed, " 1023.9 KB/s", and it is never narrower
+    than 10 cells."""
+
+    LONG = "live-a-rather-long-name-for-the-row.bin"  # 39 cells
+
+    @staticmethod
+    def _rows(lines: list[str]) -> list[str]:
+        """The lines from the first row to the count line."""
+        return lines[3 : lines.index(next(x for x in lines if x.startswith("Down")))]
+
+    @pytest.mark.parametrize("console", [80, 200])
+    def test_the_issues_way_to_see_it(self, console: int) -> None:
+        lines = _window(
+            _running(self.LONG), _running("short.bin", 2), columns=80, console=console
+        )
+        assert lines[3:6] == [
+            "  #1    live-a-rather-long-… downloading ##------------------  13.2% 2.7 MB/s",
+            "  #2    short.bin            downloading ##------------------  13.2% 2.7 MB/s",
+            "Downloads: 2",
+        ]
+
+    def test_the_widest_speed_ends_its_row_at_80_columns(self) -> None:
+        lines = _window(
+            _running("n" * 26 + ".bin", speed=1023.9 * 1024), columns=80
+        )
+        assert lines[3:5] == [
+            "  #1    nnnnnnnnnnnnnnnnnnn… downloading ##------------------  13.2% "
+            "1023.9 KB/s",
+            "Downloads: 1",
+        ]
+        assert len(lines[3]) == 80
+        assert SPEED_WIDTH == len(" 1023.9 KB/s")
+
+    @pytest.mark.parametrize("columns", [70, 71, 75, 79, 80, 81, 89, 90, 91, 120])
+    def test_a_running_row_takes_one_line_in_a_window_of_70_columns_or_more(
+        self, columns: int
+    ) -> None:
+        lines = _window(
+            _running(self.LONG, speed=1023.9 * 1024),
+            _running("short.bin", 2),
+            _completed("n" * 26 + ".bin", 3),
+            columns=columns,
+        )
+        rows = self._rows(lines)
+        assert len(rows) == 3
+        assert rows[0].endswith(" 1023.9 KB/s")
+        assert rows[1].endswith(" 2.7 MB/s")
+        # The name column: what the window leaves it, 10 cells at least and
+        # 30 at most; the status starts after it and a space.
+        name = min(FILENAME_WIDTH, columns - ROW_WIDTH - SPEED_WIDTH)
+        assert name >= FILENAME_MIN_WIDTH
+        assert {row.index(" downloading ") for row in rows[:2]} == {8 + name}
+        assert rows[2].index(" completed ") == 8 + name
+        assert ROW_WIDTH + SPEED_WIDTH + FILENAME_MIN_WIDTH == 70
+
+    def test_the_columns_stay_as_the_speed_changes(self) -> None:
+        """The room kept is the widest speed's, whatever the speed shown."""
+        status = {
+            _window(_running(self.LONG, speed=speed), columns=80)[3].index(" down")
+            for speed in (0, 512, 2.7 * 1024 * 1024, 1023.9 * 1024, 9.9 * 1024**3)
+        }
+        assert status == {8 + 20}
+
+    def test_with_no_download_running_the_column_keeps_its_30_cells(self) -> None:
+        """No speed needs room: at 80 columns a row of a 30-cell name is 78
+        cells, as with #121."""
+        widest = "n" * 26 + ".bin"
+        lines = _window(_completed(widest), _completed("a.bin", 2), columns=80)
+        assert self._rows(lines) == [
+            f"  #1    {widest} completed   #################### 100.0%",
+            f"  #2    {'a.bin':<30} completed   #################### 100.0%",
+        ]
+
+    def test_a_short_name_keeps_its_own_column(self) -> None:
+        """A longest name shorter than the room still makes the column
+        narrower (#121)."""
+        lines = _window(_running("a.bin"), columns=65)
+        assert lines[3] == "  #1    a.bin downloading ##------------------  13.2% 2.7 MB/s"
+
+    @pytest.mark.parametrize(
+        ("columns", "shown"),
+        [(58, "live-a-ra…"), (60, "live-a-rath…"), (69, "live-a-rather-long-n…")],
+    )
+    def test_under_70_columns_the_speed_goes_on_the_next_line(
+        self, columns: int, shown: str
+    ) -> None:
+        """Leaving the speed room there would cut the name under 10 cells, which
+        tells too little: the rest of the row fits, and the speed goes on the
+        next line."""
+        lines = _window(_running(self.LONG), columns=columns)
+        assert lines[3:6] == [
+            f"  #1    {shown} downloading ##------------------  13.2%",
+            "2.7 MB/s",
+            "Downloads: 1",
+        ]
+        assert len(lines[3]) == columns
+
+    def test_under_58_columns_no_name_is_cut_for_the_window(self) -> None:
+        """No row fits there with a name of 10 cells: each row takes two
+        lines whatever its name, so the name is shown as it is at 80 columns."""
+        widest = "n" * 26 + ".bin"
+        lines = _window(_completed(widest), _running("a.bin", 2), columns=57)
+        assert self._rows(lines) == [
+            f"  #1    {widest} completed",
+            "#################### 100.0%",
+            f"  #2    {'a.bin':<30} downloading",
+            "##------------------  13.2% 2.7 MB/s",
+        ]
+
+    def test_an_id_of_5_digits_takes_its_cell_from_the_name(self) -> None:
+        lines = _window(_running(self.LONG, 12345), _running("a.bin", 2), columns=80)
+        assert self._rows(lines) == [
+            "  #12345 live-a-rather-long… downloading ##------------------  13.2% "
+            "2.7 MB/s",
+            "  #2    a.bin               downloading ##------------------  13.2% "
+            "2.7 MB/s",
+        ]

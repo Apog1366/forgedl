@@ -34,9 +34,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
 from itertools import accumulate
 from pathlib import Path
 
@@ -97,6 +97,18 @@ PROGRESS_BAR_WIDTH = 20
 # name is padded to it, so every row's status, bar and percentage start at the
 # same column (#117) and short names leave room for the speed (#121).
 FILENAME_WIDTH = 30
+# The cells of a download row but its name and speed: "  #", the id in 4 cells
+# and a space before the name; a space, the status in 11 cells, a space, the
+# bar, a space and the percentage ("100.0%") after it. An id of more than 4
+# digits takes a cell more for each.
+ROW_WIDTH = 3 + 4 + 1 + 1 + 11 + 1 + PROGRESS_BAR_WIDTH + 1 + 6
+# The most cells a running download's speed takes, with the space before it:
+# below 1 PB/s, its number has at most 4 digits before the point.
+SPEED_WIDTH = len(" 1023.9 KB/s")
+# The fewest cells the name column gives way to in a narrow window (#157): a
+# name cut shorter tells too little. In a window too narrow for a row with a
+# name this long and a speed, the speed goes on the next line.
+FILENAME_MIN_WIDTH = 10
 
 # ---------------------------------------------------------------------------
 # Rich segment helpers
@@ -300,16 +312,18 @@ class _Screen:
 
     title: str
     service: str
-    # A row for each download, the oldest first; with none, the line that
-    # says so.
-    rows: tuple[str, ...]
+    # A row for each download, the oldest first, for a window so many cells
+    # wide (None: one as wide as the rows' names need); with none, the line
+    # that says so. The rows' name column gives way to the window's width
+    # (InteractiveDashboard._download_rows, #157).
+    rows: Callable[[int | None], tuple[str, ...]]
     count: str
     # The last answers, the oldest first.
     answers: tuple[Text, ...]
 
     def text(self) -> Text:
         """Every part as one text: the output area in a window it fits."""
-        parts = [self.title, self.service, "", *self.rows, self.count]
+        parts = [self.title, self.service, "", *self.rows(None), self.count]
         if self.answers:
             parts += ["", _OUTPUT_HEADING]
         content = Text.from_markup("\n".join(parts))
@@ -448,7 +462,9 @@ class _ScreenControl(UIControl):
     A line prompt_toolkit counts wider than the window is then split where the
     window wraps it (:func:`_wrapped`, #154), so each line here is one line of
     the window. Past a flag, each cell is written at its own column
-    (:func:`_anchored`, #157).
+    (:func:`_anchored`, #157). The download rows are made for the window's
+    width: their name column leaves room for a running download's speed, so
+    a row takes one line (#157).
 
     Only what may be shown is laid out: of the rows, the newest that fill the
     window, and of the answers, the last lines that do. Every row takes a line
@@ -480,8 +496,9 @@ class _ScreenControl(UIControl):
         blank = laid("")
         count = laid(screen.count)
         heading = laid(_OUTPUT_HEADING)
-        older = max(0, len(screen.rows) - height)
-        newest = [laid(row) for row in screen.rows[older:]]
+        all_rows = screen.rows(width)
+        older = max(0, len(all_rows) - height)
+        newest = [laid(row) for row in all_rows[older:]]
         answers: list[StyleAndTextTuples] = []
         for answer in reversed(screen.answers):
             if len(answers) >= height:
@@ -491,13 +508,13 @@ class _ScreenControl(UIControl):
             title=len(title),
             service=len(service),
             rows=(1,) * older + tuple(map(len, newest)),
-            hidden=len(laid(_hidden_rows(len(screen.rows) - 1))),
+            hidden=len(laid(_hidden_rows(len(all_rows) - 1))),
             count=len(count),
             heading=len(heading),
             answers=len(answers),
         )
         shown = _shown(height, heights)
-        hidden = len(screen.rows) - shown.rows
+        hidden = len(all_rows) - shown.rows
         rows = [line for row in newest[len(newest) - shown.rows :] for line in row]
         parts = [
             (shown.title, title),
@@ -1144,18 +1161,53 @@ class InteractiveDashboard:
             service = "Service: [red]STOPPED[/]"
 
         downloads = snapshot.downloads
-        if not downloads:
-            rows = ("[black]No downloads. Type 'help' for commands.[/]",)
-        else:
-            name_width = _name_column(dl.filename for dl in downloads)
-            rows = tuple(self._render_download_row(dl, name_width) for dl in downloads)
         return _Screen(
             title="[bold cyan]Forge-DL - CLI Dashboard[/]",
             service=service,
-            rows=rows,
+            rows=partial(self._download_rows, downloads),
             count=f"[black]Downloads: {len(downloads)}[/]",
             answers=tuple(self._feedback[-10:]),
         )
+
+    def _download_rows(
+        self, downloads: tuple[DownloadView, ...], width: int | None
+    ) -> tuple[str, ...]:
+        """A row for each of ``downloads``, for a window ``width`` cells wide
+        (None: one as wide as the names need); with none, the line that says
+        so.
+
+        The name column (:func:`_name_column`) is as wide as the longest name,
+        at most 30 cells, and gives way to the window's width: while a download
+        runs, it leaves room for the widest speed (:data:`SPEED_WIDTH`), so
+        the speed ends its row. With the column as wide as the longest name, a
+        running row at 80 columns put its speed alone on the next line once a
+        name was over 21 cells, and each running row took two lines (#157).
+        The room is kept whatever the speed shown, so the columns do not move
+        as it changes.
+
+        The column keeps :data:`FILENAME_MIN_WIDTH` cells at least. In a window
+        too narrow for that and the speed (under 70 columns), it leaves room
+        for the rest of the row, and the speed goes on the next line; in one
+        too narrow for the rest of the row too, it is not cut for the window:
+        each row takes more than a line whatever its name.
+        """
+        if not downloads:
+            return ("[black]No downloads. Type 'help' for commands.[/]",)
+        room = None
+        if width is not None:
+            running = any(dl.status == DownloadStatus.DOWNLOADING for dl in downloads)
+            widest_id = max(4, *(len(str(dl.id)) for dl in downloads))
+            rest = width - (ROW_WIDTH + widest_id - 4)
+            room = next(
+                (
+                    left
+                    for left in (rest - SPEED_WIDTH * running, rest)
+                    if left >= FILENAME_MIN_WIDTH
+                ),
+                None,
+            )
+        name_width = _name_column((dl.filename for dl in downloads), room)
+        return tuple(self._render_download_row(dl, name_width) for dl in downloads)
 
     def _render(self, snapshot: AppSnapshot) -> Text:
         """The output area for ``snapshot`` as one text, all of it: what a
@@ -1359,15 +1411,17 @@ class _FeedbackLogHandler(logging.Handler):
             self.handleError(record)
 
 
-def _name_column(names: Iterable[str]) -> int:
+def _name_column(names: Iterable[str], room: int | None = None) -> int:
     """The cells of the download rows' name column: the longest of ``names``
-    (the names shown), at most :data:`FILENAME_WIDTH`.
+    (the names shown), at most :data:`FILENAME_WIDTH` and at most ``room``, the
+    cells the window leaves it, if given (#157).
 
     A column as wide as the longest name lines the rows up (#117) without
     padding short names to the cap, which cut a running download's speed in an
     80-column terminal (#121). A wide character takes two cells.
     """
-    return min(FILENAME_WIDTH, max(map(cell_len, names), default=0))
+    width = min(FILENAME_WIDTH, max(map(cell_len, names), default=0))
+    return width if room is None else min(width, room)
 
 
 def _fit(text: str, width: int) -> str:

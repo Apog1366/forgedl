@@ -969,11 +969,29 @@ loop, prompt_toolkit's, and starts no thread beside it:
   its window (`_ScreenControl`), not at the console's (`COLUMNS`, else the
   terminal's), so a line wider than the window goes on to the next one; a word too
   long for a line, as a path or a SHA-256, is broken at its edge. Should
-  prompt_toolkit count a character's cells otherwise than Rich, as a flag (two
-  regional indicators, 🇯🇵), 4 cells to prompt_toolkit and 2 to Rich, the rest of the
-  line goes on the next, so none is cut (#141). It is split there, where the window
-  would wrap it (`_wrapped`), so each line the output area counts is one line of the
+  prompt_toolkit count a character's cells otherwise than Rich, as a thumbs up with a
+  skin tone (👍🏽), 4 cells to prompt_toolkit and 2 to Rich 15, the rest of the line
+  goes on the next, so none is cut (#141). It is split there, where the window would
+  wrap it (`_wrapped`), so each line the output area counts is one line of the
   window (#154).
+- A flag (🇯🇵) is two regional indicators (#157). prompt_toolkit counted each as 2
+  cells, through the wcwidth package, where Rich, Unicode (East Asian Width N) and the
+  C library count 1, and its screen diff moves the cursor to the cells that changed by
+  the cells it counts: past a flag, the terminal's cursor was elsewhere, and a row's
+  new text went into another column and left old text. The app puts the regional
+  indicators in prompt_toolkit's table of widths as 1 cell when it is imported
+  (`_count_flags_as_rich_does`), so a flag counts 2 cells as it does to Rich.
+  Terminals do not agree either (tmux 3.4 draws 1 to 6 flags in a row in 2, 2, 4, 4,
+  4 and 6 cells), so in the output area each cell from a line's first regional
+  indicator on is written after a zero-width escape that moves the cursor to its
+  column, and a flag after one that first erases the cells it is given
+  (`_anchored`): prompt_toolkit writes the escape with its cell when the cell
+  changed. A terminal that draws a flag narrower leaves the rest of its cells blank;
+  one that draws it wider loses the flag under the text after it, not that text.
+  The table of widths is not prompt_toolkit's API: in a release without it, or with
+  one that cannot be updated, the app changes nothing there, a flag takes the cells
+  prompt_toolkit counts, and `_anchored`, which counts as prompt_toolkit does, still
+  writes each cell past it at its own column.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

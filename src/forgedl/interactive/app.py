@@ -40,6 +40,7 @@ from functools import cache, cached_property
 from itertools import accumulate
 from pathlib import Path
 
+import prompt_toolkit.utils
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import (
@@ -163,12 +164,13 @@ def _cells(char: str) -> int:
 def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
     """``line`` as the lines a window ``width`` cells wide shows it in.
 
-    Rich and prompt_toolkit may count a character's cells otherwise: Rich
-    counts a flag (two regional indicators, 🇯🇵) as 2 cells, prompt_toolkit as
-    4. A line Rich laid out at ``width`` can then be wider than the window,
-    which wraps it before the character that does not fit (#141). Split here as
-    the window wraps it, each line the window shows is counted, so a name with
-    flags does not push the newest answer's end below the window (#154).
+    Rich and prompt_toolkit may count a character's cells otherwise: Rich 15
+    counts a thumbs up with a skin tone (👍🏽) as 2 cells, prompt_toolkit as 4.
+    A line Rich laid out at ``width`` can then be wider than the window, which
+    wraps it before the character that does not fit (#141). Split here as the
+    window wraps it, each line the window shows is counted, so the newest
+    answer's end is not pushed below the window: a name with flags did, when
+    prompt_toolkit counted a flag as 4 cells (#154).
     """
     lines: list[StyleAndTextTuples] = [[]]
     x = 0
@@ -185,6 +187,91 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
         if start < len(text):
             lines[-1].append((style, text[start:]))
     return lines
+
+
+# ---------------------------------------------------------------------------
+# Flags (#157)
+# ---------------------------------------------------------------------------
+# A flag (🇯🇵) is two regional indicators. Rich, Unicode (East Asian Width N)
+# and the C library's wcwidth count each as 1 cell, a flag as 2;
+# prompt_toolkit, through the wcwidth package, counted each as 2. Its screen
+# diff writes only the cells that changed and moves the cursor to them by the
+# cells it counts, so past a flag the terminal's cursor was elsewhere: with 22
+# downloads named 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin, a row's new number went into a
+# bar and its old name stayed. Terminals do not agree either: tmux 3.4 draws
+# 1 to 6 flags in a row in 2, 2, 4, 4, 4 and 6 cells. So prompt_toolkit now
+# counts a flag as Rich does, and in the output area each cell past a flag is
+# written at its own column (_anchored), however wide the terminal draws it.
+
+# The 26 regional indicators, A to Z.
+_REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
+
+# The style of a fragment prompt_toolkit writes as it is, in no cell, with the
+# cell after it.
+_ZERO_WIDTH_ESCAPE = "[ZeroWidthEscape]"
+
+
+def _count_flags_as_rich_does() -> None:
+    """Make prompt_toolkit count a regional indicator as 1 cell, a flag as 2.
+
+    prompt_toolkit keeps each character's cells in one table, which its
+    windows lay text out by and its screen diff moves the cursor by
+    (``get_cwidth``); a character it has not counted yet is counted by the
+    wcwidth package. The regional indicators are put in it, counted as 1.
+
+    The table is not part of prompt_toolkit's API: in a release without it,
+    or with one that cannot be updated so, nothing is changed, and a flag
+    takes the cells prompt_toolkit counts. Each cell past it is still written
+    at its own column (:func:`_anchored`, which counts as prompt_toolkit does).
+    """
+    table = getattr(prompt_toolkit.utils, "_CHAR_SIZES_CACHE", None)
+    update = getattr(table, "update", None)
+    if callable(update):
+        update(dict.fromkeys(_REGIONAL_INDICATORS, 1))
+
+
+# Before any window is drawn: prompt_toolkit keeps each character it drew,
+# with the cells it counted then.
+_count_flags_as_rich_does()
+
+
+def _anchored(line: StyleAndTextTuples) -> StyleAndTextTuples:
+    """``line`` with each cell from its first regional indicator on written at
+    its own column, so the terminal's cursor is where prompt_toolkit counts it.
+
+    Before each such cell goes a zero-width escape that moves the cursor to
+    the cell's column (CHA); before a flag, one that also erases the cells
+    prompt_toolkit gives it (ECH), so a terminal that draws it narrower shows
+    no old text in them. prompt_toolkit writes the escape with the cell when
+    the cell changed. None goes between a flag's two regional indicators, so
+    a terminal joins them.
+
+    The output area starts at the terminal's first column: a cell's column in
+    its window is its column in the terminal.
+    """
+    chars = [(style, char) for style, text, *_ in line for char in text]
+    if not any(char in _REGIONAL_INDICATORS for _, char in chars):
+        return line
+    anchored: StyleAndTextTuples = []
+    x = 0
+    flagged = False
+    i = 0
+    while i < len(chars):
+        glyph = chars[i : i + 1]
+        flag = chars[i][1] in _REGIONAL_INDICATORS
+        if flag:
+            flagged = True
+            if i + 1 < len(chars) and chars[i + 1][1] in _REGIONAL_INDICATORS:
+                glyph = chars[i : i + 2]
+        cells = sum(_cells(char) for _, char in glyph)
+        # A character of no cell is drawn in the cell before it.
+        if flagged and cells:
+            erase = f"\x1b[{cells}X" if flag else ""
+            anchored.append((_ZERO_WIDTH_ESCAPE, f"\x1b[{x + 1}G{erase}"))
+        anchored.extend(glyph)
+        x += cells
+        i += len(glyph)
+    return anchored
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +447,8 @@ class _ScreenControl(UIControl):
     columns with ``COLUMNS=200``, verify's SHA-256 lost its last 14 digits.
     A line prompt_toolkit counts wider than the window is then split where the
     window wraps it (:func:`_wrapped`, #154), so each line here is one line of
-    the window.
+    the window. Past a flag, each cell is written at its own column
+    (:func:`_anchored`, #157).
 
     Only what may be shown is laid out: of the rows, the newest that fill the
     window, and of the answers, the last lines that do. Every row takes a line
@@ -422,7 +510,7 @@ class _ScreenControl(UIControl):
             (shown.heading, heading),
             (True, answers[len(answers) - shown.answers :]),
         ]
-        return [line for show, lines in parts if show for line in lines]
+        return [_anchored(line) for show, lines in parts if show for line in lines]
 
     def preferred_height(
         self, width, max_available_height, wrap_lines, get_line_prefix

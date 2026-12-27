@@ -3,9 +3,11 @@
 Two things prompt_toolkit does on its own, that the app did not count on:
 
 * It counts some characters' cells otherwise than Rich, which lays the output
-  area out: a flag (two regional indicators, 🇯🇵) is 2 cells to Rich, 4 to
-  prompt_toolkit. A row Rich laid out in one line of 80 cells took two lines
-  of the window, uncounted, so the newest answer's end went below the window.
+  area out: a flag (two regional indicators, 🇯🇵) was 2 cells to Rich, 4 to
+  prompt_toolkit, until it was made to count 2 as well (#157). A row Rich laid
+  out in one line of 80 cells took two lines of the window, uncounted, so the
+  newest answer's end went below the window. A thumbs up with a skin tone
+  (👍🏽) is still 2 cells to Rich 15, 4 to prompt_toolkit.
 * It keeps the input line's sideways scroll while the cursor shows: with
   ``lis`` typed, a window narrowed to 2 columns and widened back to 80 showed
   ``s`` until Home was pressed.
@@ -47,6 +49,8 @@ from .test_app_screen import (
 FLAG = "\U0001f1ef\U0001f1f5"  # 🇯🇵: J and P, two regional indicators
 # The issue's names: 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-01.bin and on.
 FLAGS = FLAG * 6 + "-trip-{:02}.bin"
+# A thumbs up with a skin tone: 2 cells to Rich 15, 4 to prompt_toolkit.
+THUMB = "\U0001f44d\U0001f3fd"
 
 
 def _cells(text: str) -> int:
@@ -70,8 +74,12 @@ class TestAFlagInAName:
     async def flags(self):
         return await _app(22, "verify 1", "info 2", name=FLAGS)
 
-    @pytest.mark.parametrize("rows", [24, 20, 40])
-    async def test_the_whole_newest_answer_shows(self, flags, rows: int) -> None:
+    # 40 lines hold every row, each one line since a flag counts 2 cells
+    # (#157), so no hidden-rows line shows.
+    @pytest.mark.parametrize(("rows", "hidden"), [(24, 1), (20, 1), (40, 0)])
+    async def test_the_whole_newest_answer_shows(
+        self, flags, rows: int, hidden: int
+    ) -> None:
         drawn = _draw(flags, 80, rows)
 
         assert drawn[-1] == TYPED
@@ -81,7 +89,7 @@ class TestAFlagInAName:
         assert "Downloads: 22" in drawn
         # The newest row shows whole, on as many lines as it takes.
         assert row(22, FLAGS) in "".join(drawn)
-        assert len(_hidden_line(drawn)) == 1
+        assert len(_hidden_line(drawn)) == hidden
 
     async def test_each_line_counted_is_one_line_of_the_window(self, flags) -> None:
         """The window wraps none of the lines the output area counts: drawn
@@ -157,17 +165,24 @@ class TestTheLinesAsTheWindowCountsThem:
         laid = fragment_list_to_text(_text_to_fragments(console, content, width))
         assert "".join(map(fragment_list_to_text, lines)) == laid.replace("\n", "")
 
-    def test_a_line_of_flags_is_split_where_the_window_wraps_it(self) -> None:
-        """30 flags: 60 cells to Rich, which leaves them on one line of 80; 120
-        to prompt_toolkit, whose window wraps them after 20."""
+    def test_a_line_is_split_where_the_window_wraps_it(self) -> None:
+        """30 thumbs up with a skin tone: 60 cells to Rich 15, which leaves
+        them on one line of 80; 120 to prompt_toolkit, whose window wraps them
+        after 20. Rich 13 counts 120 as well, and wraps them there itself."""
+        lines = _lines(Console(), Text(THUMB * 30), 80)
+
+        assert list(map(fragment_list_to_text, lines)) == [THUMB * 20, THUMB * 10]
+
+    def test_a_line_of_flags_is_one_line(self) -> None:
+        """30 flags: 60 cells to Rich and, since #157, to prompt_toolkit."""
         lines = _lines(Console(), Text(FLAG * 30), 80)
 
-        assert list(map(fragment_list_to_text, lines)) == [FLAG * 20, FLAG * 10]
+        assert list(map(fragment_list_to_text, lines)) == [FLAG * 30]
 
     def test_the_styles_are_kept(self) -> None:
         """A style that goes on past the split goes on on the next line."""
         console = Console()
-        content = Text.from_markup(f"[green]{FLAG * 25}[/]{FLAG * 5}")
+        content = Text.from_markup(f"[green]{THUMB * 25}[/]{THUMB * 5}")
 
         lines = _lines(console, content, 80)
 

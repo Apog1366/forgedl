@@ -1,4 +1,5 @@
-"""A download's name with flags, as a terminal shows the interactive app (#157).
+"""A download's name with flags or skin tones, as a terminal shows the
+interactive app (#157).
 
 A flag (🇯🇵) is two regional indicators. prompt_toolkit counted each as 2
 cells, where Rich, Unicode and the C library count 1, and its screen diff
@@ -6,7 +7,8 @@ writes only the cells that changed, moving the cursor to them by the cells it
 counts. Past a flag the terminal's cursor was elsewhere: with 22 downloads
 named 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin at 80x24 in tmux 3.4, after ``verify 1``
 row #16 read trip-14.bin and a bar read ``6###``; after ``info 2`` row #22
-read trip-14.bin.
+read trip-14.bin. A skin tone (👍🏽) was 2 cells to prompt_toolkit, none to
+Rich and tmux 3.4, with the same result.
 
 The app runs here with prompt_toolkit's own VT100 output, and what it writes
 is played on :class:`_Vt`, a terminal as far as the app's drawing needs, which
@@ -41,10 +43,10 @@ from forgedl.interactive.app import (
     InteractiveDashboard,
     _anchor_flags,
     _cells,
-    _count_flags_as_rich_does,
+    _count_as_rich_does,
     _FlagWindow,
 )
-from forgedl.interactive.app_state import AppSnapshot, AppState
+from forgedl.interactive.app_state import AppSnapshot, AppState, DownloadView
 from forgedl.interactive.command_interface import ParsedCommand
 
 from .test_app_screen import (
@@ -63,6 +65,8 @@ FLAG = "\U0001f1ef\U0001f1f5"  # 🇯🇵: J and P, two regional indicators
 # The issue's names: 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-01.bin and on.
 FLAGS = FLAG * 6 + "-trip-{:02}.bin"
 REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
+TONE = "\U0001f3fd"  # 🏽: a skin tone
+THUMB = "\U0001f44d" + TONE  # 👍🏽: a thumbs up with a skin tone
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -71,15 +75,19 @@ _TOKEN = re.compile(r"\x1b\[([?0-9;]*)[ -/]*([@-~])|\x1b.|.", re.S)
 
 class _Vt:
     """A terminal ``columns`` by ``rows``, as far as prompt_toolkit's drawing
-    needs, that draws a flag in ``flag`` cells.
+    needs, that draws a flag in ``flag`` cells and an emoji with a skin tone
+    in ``tone``.
 
     A flag is two regional indicators written one after the other; one alone
     takes a cell. Writing over any cell of a flag, or erasing one, erases the
-    whole flag, as a terminal does with a wide character.
+    whole flag, as a terminal does with a wide character, which takes 2 cells.
+    A skin tone takes 2 cells of its own (``tone`` 4) or, as in tmux 3.4,
+    goes into the wide character that ends right before the cursor, whatever
+    moved the cursor there (``tone`` 2).
     """
 
-    def __init__(self, columns: int, rows: int, flag: int) -> None:
-        self.columns, self.rows, self.flag = columns, rows, flag
+    def __init__(self, columns: int, rows: int, flag: int, tone: int = 2) -> None:
+        self.columns, self.rows, self.flag, self.tone = columns, rows, flag, tone
         # A character in its first cell, "" in the other cells it takes.
         self.cells = [[" "] * columns for _ in range(rows)]
         self.x = self.y = 0
@@ -103,6 +111,18 @@ class _Vt:
 
     def lines(self) -> list[str]:
         return ["".join(line).rstrip() for line in self.cells]
+
+    def resize(self, columns: int) -> None:
+        """Make the terminal ``columns`` wide: a character cut at the new
+        edge is erased."""
+        for y, line in enumerate(self.cells):
+            if columns < self.columns:
+                self._erase(y, columns, self.columns)
+                del line[columns:]
+            else:
+                line.extend([" "] * (columns - self.columns))
+        self.columns = columns
+        self.x = min(self.x, columns)
 
     def _control(self, params: str, final: str) -> None:
         if final == "m":  # colours and attributes
@@ -145,12 +165,32 @@ class _Vt:
                 line[x] = ""
             self.x, self.joins = min(start + self.flag, self.columns), None
             return
-        if self.x >= self.columns:
+        if char == TONE and self.tone == 2:
+            left = self._left()
+            if left is not None and cell_len(line[left]) == 2:
+                line[left] += char
+                return
+        cells = 2 if char == TONE or cell_len(char) == 2 else 1
+        if self.x + cells > self.columns:
             return
-        self._erase(self.y, self.x, self.x + 1)
-        line[self.x] = char
+        self._erase(self.y, self.x, self.x + cells)
+        line[self.x : self.x + cells] = [char] + [""] * (cells - 1)
         self.joins = self.x if char in REGIONAL_INDICATORS else None
-        self.x += 1
+        self.x += cells
+
+    def _left(self) -> int | None:
+        """The first cell of the character that ends right before the
+        cursor: none when the cursor is in a character."""
+        line, x = self.cells[self.y], min(self.x, self.columns)
+        start = x - 1
+        if start > 0 and line[start] == "":
+            start -= 1
+        if start < 0 or line[start] == "":
+            return None
+        end = start + 1
+        while end < self.columns and line[end] == "":
+            end += 1
+        return start if end == x else None
 
     def _erase(self, y: int, start: int, end: int) -> None:
         """Erase the cells from ``start`` to ``end``, and the rest of each
@@ -187,18 +227,6 @@ class _Tmux(_Vt):
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows, flag=2)
 
-    def resize(self, columns: int) -> None:
-        """Make the terminal ``columns`` wide: a character cut at the new
-        edge is erased."""
-        for y, line in enumerate(self.cells):
-            if columns < self.columns:
-                self._erase(y, columns, self.columns)
-                del line[columns:]
-            else:
-                line.extend([" "] * (columns - self.columns))
-        self.columns = columns
-        self.x = min(self.x, columns)
-
     def _put(self, char: str) -> None:
         if char not in REGIONAL_INDICATORS:
             super()._put(char)
@@ -217,20 +245,6 @@ class _Tmux(_Vt):
         self._erase(self.y, self.x, self.x + 2)
         line[self.x], line[self.x + 1] = char, ""
         self.x = min(self.x + 2, self.columns - 1)
-
-    def _left(self) -> int | None:
-        """The first cell of the character that ends right before the
-        cursor: none when the cursor is in a character."""
-        line, x = self.cells[self.y], min(self.x, self.columns)
-        start = x - 1
-        if start > 0 and line[start] == "":
-            start -= 1
-        if start < 0 or line[start] == "":
-            return None
-        end = start + 1
-        while end < self.columns and line[end] == "":
-            end += 1
-        return start if end == x else None
 
 
 class _Stdout:
@@ -362,18 +376,21 @@ def _named(download_id: int, name: str, column: int) -> str:
 
 class _Played:
     """The app run with a completed download named each of the names given,
-    its output played on ``terminal``."""
+    or each of the downloads given, its output played on ``terminal``."""
 
-    def __init__(self, terminal: _Tmux) -> None:
+    def __init__(self, terminal: _Vt) -> None:
         self.terminal = terminal
         self.size = Size(rows=terminal.rows, columns=terminal.columns)
         self.stdout = _Stdout()
         self.dashboard: InteractiveDashboard | None = None
 
     @contextlib.asynccontextmanager
-    async def running(self, names: list[str]):
+    async def running(self, names: list[str | DownloadView]):
         state = AppState()
-        views = tuple(_view(i, name) for i, name in enumerate(names, 1))
+        views = tuple(
+            name if isinstance(name, DownloadView) else _view(i, name)
+            for i, name in enumerate(names, 1)
+        )
         state.publish(AppSnapshot(downloads=views))
         state.set_connection(service_connected=True)
         output = Vt100_Output(self.stdout, lambda: self.size, term="xterm")
@@ -487,6 +504,69 @@ class TestTheInputLine:
         assert typed_at == (28, 23)
 
 
+# Line 6's name.
+THUMBS = THUMB * 3 + "-ok-long-name.bin"
+
+
+def _thumbs(downloaded: int, speed: float) -> DownloadView:
+    """Line 6's download, running: ``downloaded`` of its 1000 bytes, at
+    ``speed`` bytes a second."""
+    return DownloadView(
+        id=1,
+        url="http://127.0.0.1:9/thumbs.bin",
+        output_path=f"/downloads/{THUMBS}",
+        status="downloading",
+        downloaded_bytes=downloaded,
+        total_bytes=1000,
+        error=None,
+        progress=downloaded / 10,
+        speed_bytes_per_sec=speed,
+    )
+
+
+class TestASkinTone:
+    """Line 6 of the QA digest: a slow download named
+    👍🏽👍🏽👍🏽-ok-long-name.bin at 80x24 in tmux 3.4. Its row read
+    '👍🏽👍🏽👍🏽-ok-long-name.bin p… downloading ##---', its ' KB/s' alone on
+    the next line: prompt_toolkit counted 👍🏽 as 4 cells, Rich and tmux 2,
+    so the row was wider than the window and the screen diff wrote 2 cells off
+    per 👍🏽. A resize mixed it more."""
+
+    @pytest.mark.parametrize("tone", range(0x1F3FB, 0x1F400))
+    def test_a_skin_tone_counts_as_to_rich(self, tone: int) -> None:
+        toned = THUMB[0] + chr(tone)
+
+        assert _cells(chr(tone)) == cell_len(chr(tone)) == 0
+        assert Char(toned).width == cell_len(toned) == 2
+
+    @pytest.mark.parametrize("tone", [4, "tmux"])
+    async def test_its_row_shows_its_own_text(self, tone: int | str) -> None:
+        """On tmux 3.4, and on a terminal that draws a skin tone in 2 cells of
+        its own, which loses it under the text after it, not that text."""
+        terminal = _Tmux(80, 24) if tone == "tmux" else _Vt(80, 24, 2, tone)
+        played = _Played(terminal)
+        async with played.running([_thumbs(132, 12.3 * 1024)]):
+            slow = await played.until(lambda drawn: "Downloads: 1" in drawn)
+            faster = _thumbs(457, 1023.9 * 1024)
+            played.dashboard.state.publish(AppSnapshot(downloads=(faster,)))
+            fast = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+            played.resize(100)
+            wide = await played.until(lambda drawn: THUMBS in drawn[3])
+            played.resize(80)
+            narrow = await played.until(lambda drawn: THUMBS not in drawn[3])
+
+        cut = "  #1    " + THUMB * 3 + "-ok-long-name… downloading "
+        rows = [
+            cut + "##------------------  13.2% 12.3 KB/s",
+            cut + "#########-----------  45.7% 1023.9 KB/s",
+            f"  #1    {THUMBS} downloading #########-----------  45.7% 1023.9 KB/s",
+            cut + "#########-----------  45.7% 1023.9 KB/s",
+        ]
+        drawn = THUMB if tone == "tmux" else THUMB[0]
+        for lines, shown in zip([slow, fast, wide, narrow], rows, strict=True):
+            assert lines[3:5] == [shown.replace(THUMB, drawn), "Downloads: 1"]
+
+
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:
     """A line of ``fragments`` as a flag window ``width`` cells wide puts it
     on a screen: its cells and the escapes written before them."""
@@ -505,8 +585,8 @@ def _tag(char: Char) -> str:
 
 
 class TestTheCellsPastAFlag:
-    """Each cell from a line's first regional indicator on is written at its
-    own column; none is where the line has none."""
+    """Each cell from a line's first regional indicator or skin tone on is
+    written at its own column; none is where the line has none."""
 
     def test_a_line_without_a_flag_is_kept(self) -> None:
         cells, escapes = _laid([("bold", "  #1 "), ("", "file.bin")], 14)
@@ -595,6 +675,21 @@ class TestTheCellsPastAFlag:
         assert followed[3].style.split()[0] == "green"
         assert followed[3].style.split()[-1] == _tag(followed[1])
 
+    def test_each_cell_from_the_first_skin_tone_on(self) -> None:
+        """A 👍🏽 is one character of the screen, in 2 cells, written whole
+        after its cells are erased, and with the cell after it."""
+        cells, escapes = _laid([("", "a" + THUMB + "b")], 5)
+
+        assert [(cell.char, cell.width) for cell in cells] == [
+            ("a", 1),
+            (THUMB, 2),
+            ("", 0),
+            ("b", 1),
+            (" ", 1),
+        ]
+        assert escapes == {1: "\x1b[2G\x1b[2X\x1b[2G", 3: "\x1b[4G", 4: "\x1b[5G"}
+        assert _tag(cells[1]) == _tag(cells[3])
+
     def test_a_wide_character_and_one_of_no_cell(self) -> None:
         """A CJK character takes 2 cells; an accent that combines takes none
         and gets no escape: it is drawn in the cell before it."""
@@ -641,7 +736,7 @@ class TestWithoutPromptToolkitsTable:
                 prompt_toolkit.utils, "_CHAR_SIZES_CACHE", MappingProxyType({})
             )
 
-        _count_flags_as_rich_does()
+        _count_as_rich_does()
 
         # The line as prompt_toolkit's window puts it on the screen: a
         # character of 2 cells, then nothing in its second cell.

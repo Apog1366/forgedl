@@ -176,13 +176,14 @@ def _cells(char: str) -> int:
 def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
     """``line`` as the lines a window ``width`` cells wide shows it in.
 
-    Rich and prompt_toolkit may count a character's cells otherwise: Rich 15
-    counts a thumbs up with a skin tone (👍🏽) as 2 cells, prompt_toolkit as 4.
-    A line Rich laid out at ``width`` can then be wider than the window, which
-    wraps it before the character that does not fit (#141). Split here as the
-    window wraps it, each line the window shows is counted, so the newest
-    answer's end is not pushed below the window: a name with flags did, when
-    prompt_toolkit counted a flag as 4 cells (#154).
+    Rich and prompt_toolkit may count a text's cells otherwise: Rich 15
+    counts a woman technologist (👩‍💻, a woman and a laptop joined by a
+    zero-width joiner) as 2 cells, prompt_toolkit as 4. A line Rich laid out
+    at ``width`` can then be wider than the window, which wraps it before the
+    character that does not fit (#141). Split here as the window wraps it,
+    each line the window shows is counted, so the newest answer's end is not
+    pushed below the window: a name with flags did, when prompt_toolkit
+    counted a flag as 4 cells (#154).
     """
     lines: list[StyleAndTextTuples] = [[]]
     x = 0
@@ -221,34 +222,49 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # row #3 to row #2's line, 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin read 🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin,
 # 🇫🇷 left from mid-🇯🇵🇫🇷-a.bin. So a run of flags is written whole, from its
 # last flag to its first (_anchor_flags): none is written beside another.
+#
+# A skin tone (🏽, an emoji modifier) after an emoji makes one character of
+# them, 👍🏽. Rich counts a skin tone as no cell, prompt_toolkit as 2, so a
+# 👍🏽 was 4 cells to prompt_toolkit, 2 to Rich and tmux 3.4: with a running
+# download named 👍🏽👍🏽👍🏽-ok-long-name.bin at 80x24, its row's speed went
+# alone on the next line, and its new text went 2 cells off per 👍🏽. So
+# prompt_toolkit counts a skin tone as Rich does too, and each cell past one
+# is written at its own column, as past a flag.
 
 # The 26 regional indicators, A to Z.
 _REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
 
+# The 5 skin tones, light to dark: 🏻 🏼 🏽 🏾 🏿.
+_SKIN_TONES = frozenset(map(chr, range(0x1F3FB, 0x1F400)))
 
-def _count_flags_as_rich_does() -> None:
-    """Make prompt_toolkit count a regional indicator as 1 cell, a flag as 2.
+
+def _count_as_rich_does() -> None:
+    """Make prompt_toolkit count a regional indicator as 1 cell, a flag as 2,
+    and a skin tone as none, so 👍🏽 is 2.
 
     prompt_toolkit keeps each character's cells in one table, which its
     windows lay text out by and its screen diff moves the cursor by
     (``get_cwidth``); a character it has not counted yet is counted by the
-    wcwidth package. The regional indicators are put in it, counted as 1.
+    wcwidth package. The regional indicators and skin tones are put in it, as
+    Rich counts them. A character of no cell is merged into the one before
+    it, as a skin tone goes with its emoji.
 
     The table is not part of prompt_toolkit's API: in a release without it,
-    or with one that cannot be updated so, nothing is changed, and a flag
-    takes the cells prompt_toolkit counts. Each cell past it is still written
-    at its own column (:func:`_anchor_flags`, which counts as prompt_toolkit
-    does).
+    or with one that cannot be updated so, nothing is changed, and a flag or
+    a skin tone takes the cells prompt_toolkit counts. Each cell past it is
+    still written at its own column (:func:`_anchor_flags`, which counts as
+    prompt_toolkit does).
     """
     table = getattr(prompt_toolkit.utils, "_CHAR_SIZES_CACHE", None)
     update = getattr(table, "update", None)
     if callable(update):
         update(dict.fromkeys(_REGIONAL_INDICATORS, 1))
+        update(dict.fromkeys(_SKIN_TONES, 0))
 
 
 # Before any window is drawn: prompt_toolkit keeps each character it drew,
 # with the cells it counted then.
-_count_flags_as_rich_does()
+_count_as_rich_does()
 
 
 def _flagged(char: Char) -> bool:
@@ -257,19 +273,25 @@ def _flagged(char: Char) -> bool:
     return char.char[:1] in _REGIONAL_INDICATORS
 
 
-def _anchor_flags(screen: Screen, area: WritePosition) -> None:
-    """Make the terminal show the flags of the lines in ``area`` of
-    ``screen`` where prompt_toolkit counts them, however it draws a flag.
+def _toned(char: Char) -> bool:
+    """Whether a screen's cell holds a skin tone, as 👍🏽 does."""
+    return not _SKIN_TONES.isdisjoint(char.char)
 
-    In each line, from its first regional indicator on:
+
+def _anchor_flags(screen: Screen, area: WritePosition) -> None:
+    """Make the terminal show the flags and skin tones of the lines in
+    ``area`` of ``screen`` where prompt_toolkit counts them, however it draws
+    them.
+
+    In each line, from its first regional indicator or skin tone on:
 
     * Each cell is written after a zero-width escape that moves the cursor to
       its column (CHA), so the cursor is where prompt_toolkit counts it, also
-      past a flag the terminal drew in other cells than counted.
+      past a flag or a 👍🏽 the terminal drew in other cells than counted.
     * A run of regional indicators, paired into flags from its start, is
       written from its last flag to its first (:func:`_write_backwards`), so
       no flag is written beside another's regional indicators, which tmux 3.4
-      would join it into.
+      would join it into. A cell with a skin tone is a run of its own.
 
     prompt_toolkit writes a cell, and the escape before it, only when the cell
     changed. The windows here span the terminal's width from its first column:
@@ -278,7 +300,11 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
     left, right = area.xpos, area.xpos + area.width
     for y in range(area.ypos, area.ypos + area.height):
         row = screen.data_buffer[y]
-        flags = [x for x, char in row.items() if left <= x < right and _flagged(char)]
+        flags = [
+            x
+            for x, char in row.items()
+            if left <= x < right and (_flagged(char) or _toned(char))
+        ]
         if not flags:
             continue
         escapes = screen.zero_width_escapes[y]
@@ -290,8 +316,11 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
         i = 0
         while i < len(cells):
             end = i
-            while end < len(cells) and _flagged(row[cells[end]]):
+            if _toned(row[cells[i]]):
                 end += 1
+            else:
+                while end < len(cells) and _flagged(row[cells[end]]):
+                    end += 1
             if end == i:
                 escapes[cells[i]] = f"\x1b[{cells[i] + 1}G" + escapes[cells[i]]
                 i += 1
@@ -305,7 +334,8 @@ def _write_backwards(
     row: dict[int, Char], escapes: dict[int, str], run: list[int], after: int | None
 ) -> None:
     """Have prompt_toolkit write the regional indicators in the cells ``run``
-    of a screen's ``row`` from the last flag to the first.
+    of a screen's ``row`` from the last flag to the first; a run of one cell
+    with a skin tone, as one flag.
 
     The cells hold the flags in that order, and the escape before each flag
     moves the cursor to its own column, the first one after erasing the run's
@@ -357,8 +387,8 @@ def _plain(style: str) -> bool:
 
 
 class _FlagWindow(Window):
-    """A window whose flags the terminal shows where prompt_toolkit counts
-    them (:func:`_anchor_flags`)."""
+    """A window whose flags and skin tones the terminal shows where
+    prompt_toolkit counts them (:func:`_anchor_flags`)."""
 
     def write_to_screen(
         self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
@@ -544,8 +574,8 @@ class _ScreenControl(UIControl):
     columns with ``COLUMNS=200``, verify's SHA-256 lost its last 14 digits.
     A line prompt_toolkit counts wider than the window is then split where the
     window wraps it (:func:`_wrapped`, #154), so each line here is one line of
-    the window. Its window writes each cell past a flag at its own column
-    (:class:`_FlagWindow`, #157). The download rows are made for the window's
+    the window. Its window writes each cell past a flag or a skin tone at its
+    own column (:class:`_FlagWindow`, #157). The download rows are made for the window's
     width: their name column leaves room for a running download's speed, so
     a row takes one line (#157).
 
@@ -1251,8 +1281,8 @@ class InteractiveDashboard:
         count a character's cells otherwise than Rich, the rest of the line
         goes on the next, as the window would wrap it (#141), and is counted
         (#154). In a window too short for all of it, the parts give way in one
-        order (#150, :func:`_giving_way`). A flag shows where prompt_toolkit
-        counts it (#157, :class:`_FlagWindow`).
+        order (#150, :func:`_giving_way`). A flag or a skin tone shows where
+        prompt_toolkit counts it (#157, :class:`_FlagWindow`).
         """
         snapshot: AppSnapshot = self.state.snapshot
         screen = self._screen(snapshot)

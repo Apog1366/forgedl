@@ -387,6 +387,18 @@ class TestTheNameColumnGivesWay:
         assert rows[2].index(" completed ") == 8 + name
         assert ROW_WIDTH + SPEED_WIDTH + FILENAME_MIN_WIDTH == 70
 
+    @pytest.mark.parametrize("columns", [70, 80, 120])
+    def test_a_name_with_skin_tones_takes_one_line(self, columns: int) -> None:
+        """A thumbs up with a skin tone (👍🏽) was 4 cells to prompt_toolkit,
+        2 to Rich: at 80 columns, a running row named
+        👍🏽👍🏽👍🏽-ok-long-name.bin put its speed alone on the next line."""
+        thumbs = "\U0001f44d\U0001f3fd" * 3 + "-ok-long-name.bin"
+        lines = _window(_running(thumbs, speed=1023.9 * 1024), columns=columns)
+        rows = self._rows(lines)
+        assert len(rows) == 1
+        assert rows[0].startswith("  #1    " + thumbs[:6] + "-ok")
+        assert rows[0].endswith(" 1023.9 KB/s")
+
     def test_the_columns_stay_as_the_speed_changes(self) -> None:
         """The room kept is the widest speed's, whatever the speed shown."""
         status = {

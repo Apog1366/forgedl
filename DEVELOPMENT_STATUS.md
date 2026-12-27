@@ -199,8 +199,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   downloads (#16), redrawn only when something changes. Its columns line up: the
   file names take as many cells as the longest one shown, at most 30 (#117, #121).
   While a download runs, the names leave room for its speed in the window's width,
-  so in a window of 70 columns or more each row takes one line, its speed at its end
-  (#157).
+  so in a window of 70 columns or more each row takes one line, its speed at its end,
+  also when its name has an emoji with a skin tone (👍🏽), which took 2 more cells to
+  prompt_toolkit than to Rich (#157).
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
 - In a window too short for its list and answers, the end of the newest answer, the
@@ -209,7 +210,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   cells to prompt_toolkit than to Rich (#154).
 - A row whose name has flags shows its own name, flags, bar and percentage after other
   rows move, also in a terminal that draws flags in other cells than counted or joins
-  a flag written beside another, as tmux 3.4 does (#157).
+  a flag written beside another, as tmux 3.4 does (#157). A row whose name has an
+  emoji with a skin tone shows its own text as its speed changes and after a resize
+  (#157).
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
   A text with flags shows as typed, with no old text after it, also in tmux 3.4

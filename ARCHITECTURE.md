@@ -961,7 +961,15 @@ loop, prompt_toolkit's, and starts no thread beside it:
   column, as wide as the longest name shown and at most 30 cells (`_name_column`); a
   name is padded to it or cut with an ellipsis (a wide character counts two), so the
   columns after it line up in every row (#117) and short names leave room for the
-  speed in an 80-column terminal (#121). Below the rows, the last 10
+  speed in an 80-column terminal (#121). The rows are made for the window's width
+  (`_download_rows`, called by `_ScreenControl`): while a download runs, the column
+  also leaves room for the widest speed, ` 1023.9 KB/s` (`SPEED_WIDTH`), whatever the
+  speed shown, so its speed ends its row and the columns do not move as it changes;
+  at 80 columns a name is cut at 20 cells then. The column is not cut under 10 cells
+  (`FILENAME_MIN_WIDTH`): under 70 columns it leaves room for the row but the speed,
+  which goes on the next line, and under 58, where no row fits on a line, it is not
+  cut for the window. Before, at 80 columns a name over 21 cells put each running
+  row's speed alone on the next line (#157). Below the rows, the last 10
   answers of the commands, which `clear` and Ctrl+L empty (#66). The `forgedl`
   logger's warnings show there too while the app runs. Each answer's markup is parsed
   when it comes, with its style as the base of its text, so no closing tag follows its
@@ -1022,7 +1030,11 @@ draw them yet.
 The app's commands are those of [README.md](README.md#the-interactive-app):
 `download` (with `-o`/`--output` and `-i`/`--input`), `list`, `info`, `pause`,
 `resume`, `cancel`, `retry`, `verify`, `flush`, `help`, `clear` and `exit` (`quit`,
-`q`). Its `flush` only counts the records a flush would delete; it deletes none.
+`q`). Its `download` sends nothing when `-i` or `-o` has nothing after it, or when
+it is given an option it does not take, and its answer names the option (#157);
+text read as a path (`-urls.txt`, `is_file_input`) is not an option, and what
+follows `-i` or `-o` is its value. Its `flush` only counts the records a flush would
+delete; it deletes none.
 It counts the list `forgedl flush` deletes, from the API's `flushable`.
 
 ## 10. Storage

@@ -1,0 +1,159 @@
+"""The interactive app's ``download`` reads its options as the CLI does (#157).
+
+``download -i`` or ``download -o`` with nothing after it, or an option it does
+not take (``download -x URL``), sent the option itself to the service as a URL:
+the answer was ``Added 0 download(s).`` (1 with the URL) and ``Error: Invalid
+URL: only HTTP and HTTPS URLs are supported``, naming neither the option nor
+what was missing. Such a command now sends nothing and says what is wrong.
+
+The commands are typed as the app reads them (``CommandInterface.parse``) and
+their answers drawn as its output area shows them. The service is a stand-in
+that checks each URL as the service does (``http_url``) and records what it
+was sent.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import forgedl.api as api
+from forgedl.interactive.app import CommandExecutor, InteractiveDashboard
+from forgedl.interactive.app_state import AppState
+from forgedl.utils import http_url
+
+URL = "http://127.0.0.1:9/a.bin"
+
+
+class Service:
+    """Takes each download whose URL the service would, and records it."""
+
+    def __init__(self) -> None:
+        self.added: list[dict] = []
+
+        async def send(method: str, params: dict):
+            assert method == "ADD_DOWNLOAD", method
+            try:
+                http_url(params["url"])
+            except ValueError as exc:
+                return True, {"error": {"code": 400, "message": str(exc)}}, None
+            self.added.append(params)
+            return True, {"download_id": len(self.added), "status": "pending"}, None
+
+        self.api = api.AsyncServiceAPI(send)
+
+
+@pytest.fixture
+def service() -> Service:
+    return Service()
+
+
+@pytest.fixture
+def typed(service: Service):
+    """Type a command in the app; return the lines its answer shows."""
+
+    async def typed(text: str) -> list[str]:
+        dashboard = InteractiveDashboard(app_state=AppState())
+        parsed = dashboard.command.parse(text)
+        assert dashboard.command.validate(parsed) is None
+        feedback = await CommandExecutor(service).execute(parsed, None)
+        dashboard._emit_feedback(feedback)
+        drawn = dashboard._render(dashboard.state.snapshot).plain.splitlines()
+        return drawn[drawn.index("Output:") + 1 :]
+
+    return typed
+
+
+FILE = "Error: {} needs the path of a file of URLs after it: download -i FILE"
+PATH = "Error: {} needs a path after it: download -o PATH <URL>"
+UNKNOWN = "Error: Unknown option {}: download takes -o PATH and -i FILE"
+
+
+class TestAnOptionWithNothingAfterIt:
+    async def test_the_issues_way_to_see_it(self, typed, service) -> None:
+        """``download -i`` was 'Added 0 download(s).' and the service's
+        refusal of '-i' as a URL."""
+        assert await typed("download -i") == [FILE.format("-i")]
+        assert service.added == []
+
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            ("download --input", FILE.format("--input")),
+            ("download -o", PATH.format("-o")),
+            ("download --output", PATH.format("--output")),
+            (f"download {URL} -o", PATH.format("-o")),
+            (f"download -o out.bin {URL} -i", FILE.format("-i")),
+        ],
+    )
+    async def test_each_says_what_it_needs_and_nothing_is_sent(
+        self, typed, service, text: str, shown: str
+    ) -> None:
+        assert await typed(text) == [shown]
+        assert service.added == []
+
+
+class TestAnOptionDownloadDoesNotTake:
+    async def test_the_issues_way_to_see_it(self, typed, service) -> None:
+        """``download -x URL`` was 'Added 1 download(s).' and the service's
+        refusal of '-x' as a URL."""
+        assert await typed(f"download -x {URL}") == [UNKNOWN.format("-x")]
+        assert service.added == []
+
+    @pytest.mark.parametrize(
+        ("text", "option"),
+        [
+            (f"download {URL} -x", "-x"),
+            (f"download -w {URL}", "-w"),  # the CLI's --watch
+            (f"download --input-file urls.txt {URL}", "--input-file"),
+            (f"download --output=a.bin {URL}", "--output=a.bin"),
+            (f"download {URL} -o a.bin --verbose", "--verbose"),
+        ],
+    )
+    async def test_it_is_named_and_nothing_is_sent(
+        self, typed, service, text: str, option: str
+    ) -> None:
+        assert await typed(text) == [UNKNOWN.format(option)]
+        assert service.added == []
+
+    async def test_it_is_shown_as_typed(self, typed) -> None:
+        """Typed text in an answer is escaped (#48)."""
+        assert await typed(f"download -[bold]x {URL}") == [UNKNOWN.format("-[bold]x")]
+
+
+class TestTheOptionsStillWork:
+    async def test_a_url_and_o(self, typed, service, tmp_path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        assert await typed(f"download {URL} -o out.bin") == ["Added 1 download(s)."]
+        assert [(a["url"], a["output_path"]) for a in service.added] == [
+            (URL, str(tmp_path / "out.bin"))
+        ]
+
+    async def test_a_value_that_starts_with_a_dash(
+        self, typed, service, tmp_path, monkeypatch
+    ) -> None:
+        """What follows -o or -i is its value, as in the CLI."""
+        monkeypatch.chdir(tmp_path)
+        assert await typed(f"download -o -x.bin {URL}") == ["Added 1 download(s)."]
+        assert service.added[0]["output_path"] == str(tmp_path / "-x.bin")
+
+    @pytest.mark.parametrize("text", ["download -i -urls.txt", "-urls.txt"])
+    async def test_a_file_of_urls_whose_name_starts_with_a_dash(
+        self, typed, service, tmp_path, monkeypatch, text: str
+    ) -> None:
+        """A path, typed alone or given to download, is not an option: text
+        read as a path is a file of URLs (#124)."""
+        monkeypatch.chdir(tmp_path)
+        Path("-urls.txt").write_text(f"{URL}\n")
+        assert await typed(text) == ["Added 1 download(s) from -urls.txt."]
+        assert [a["url"] for a in service.added] == [URL]
+
+    async def test_download_urls_txt_with_a_dash(
+        self, typed, service, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path("-urls.txt").write_text(f"{URL}\n")
+        assert await typed("download -urls.txt") == [
+            "Added 1 download(s) from -urls.txt."
+        ]

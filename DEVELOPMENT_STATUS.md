@@ -198,6 +198,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - A live list of every download, with its bar and percentage, and its speed while it
   downloads (#16), redrawn only when something changes. Its columns line up: the
   file names take as many cells as the longest one shown, at most 30 (#117, #121).
+  While a download runs, the names leave room for its speed in the window's width,
+  so in a window of 70 columns or more each row takes one line, its speed at its end
+  (#157).
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
 - In a window too short for its list and answers, the end of the newest answer, the
@@ -217,6 +220,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - The path of a file of URLs, typed alone or given to `download`, adds a download of
   each URL in it, as `download -i FILE` does (#124). A URL of another scheme, or with
   no scheme, is not read as a path: the service's refusal is shown (#141).
+- Its `download -i` or `download -o` with nothing after it, and an option `download`
+  does not take (`download -x URL`), add nothing and name the option (#157).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a

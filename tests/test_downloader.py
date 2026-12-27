@@ -1855,6 +1855,8 @@ async def test_a_redirect_to_a_url_that_is_not_http_is_not_retried(
     [
         ("https://:443/x.bin", "it names no host"),
         ("http://127.0.0.1:99999/x.bin", "its port is not a number from 0 to 65535"),
+        # Fetched without it, as urlsplit and yarl take it out (#155).
+        ("http://127.0.0.1:1/f/in\ttab.bin", "it holds a tab or a line break"),
     ],
 )
 async def test_a_url_no_request_can_fetch_fails_at_once_naming_why(

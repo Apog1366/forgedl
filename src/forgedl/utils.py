@@ -180,7 +180,10 @@ def http_url(url: str) -> str:
     Raises ValueError, naming the cause, for a URL that is not HTTP or HTTPS,
     that names no host (``https://:443/x``), whose port is not a number from
     0 to 65535 (``http://host:99999/x``) or whose host cannot be read
-    (``http://[::1/x``): no request can fetch one.
+    (``http://[::1/x``): no request can fetch one. So it does for a URL that
+    holds a tab or a line break (``http://host/in\\ttab.bin``): urlsplit and
+    yarl take one out wherever it is, so the URL fetched would not be the one
+    recorded.
     """
 
     from urllib.parse import urlsplit
@@ -199,6 +202,8 @@ def http_url(url: str) -> str:
         or not parsed.netloc
     ):
         raise ValueError("Invalid URL: only HTTP and HTTPS URLs are supported")
+    if any(char in url for char in "\t\r\n"):
+        raise ValueError("Invalid URL: it holds a tab or a line break")
     if not parsed.hostname:
         raise ValueError("Invalid URL: it names no host")
     try:

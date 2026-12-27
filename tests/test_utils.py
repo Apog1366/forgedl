@@ -235,6 +235,28 @@ class TestHttpUrl:
             http_url(url)
         assert str(refused.value) == cause
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://example.com/f/in\ttab.bin",
+            "http://example.com/f/in\nline.bin",
+            "http://example.com/f/in\rline.bin",
+            "http://example.com:80\n80/f.bin",
+            "http://exam\tple.com/f.bin",
+            "https://example.com/f.bin?a=1\tb",
+        ],
+    )
+    def test_a_url_with_a_tab_or_line_break_inside_is_refused(
+        self, url: str
+    ) -> None:
+        """urlsplit and yarl take a tab or a line break out wherever it is.
+        Before, such a URL was recorded with it and fetched without it: the
+        server saw /f/intab.bin, and a line break in the port made the URL
+        recorded span two lines."""
+        with pytest.raises(ValueError) as refused:
+            http_url(url)
+        assert str(refused.value) == "Invalid URL: it holds a tab or a line break"
+
 
 class TestReadUrlFile:
     """The file of URLs that ``download -i`` and the app read (#124, from
@@ -268,6 +290,13 @@ class TestReadUrlFile:
     def test_a_line_that_is_not_a_url_is_named(self, tmp_path: Path) -> None:
         url_file = tmp_path / "urls.txt"
         url_file.write_text("https://example.com/a\nnotaurl\n")
+        with pytest.raises(ValueError, match=r"Invalid URL on line\(s\): 2"):
+            read_url_file(url_file)
+
+    def test_a_line_with_a_tab_inside_its_url_is_named(self, tmp_path: Path) -> None:
+        """Its URL would be fetched without the tab (#155)."""
+        url_file = tmp_path / "urls.txt"
+        url_file.write_text("https://example.com/a\nhttps://example.com/in\ttab\n")
         with pytest.raises(ValueError, match=r"Invalid URL on line\(s\): 2"):
             read_url_file(url_file)
 

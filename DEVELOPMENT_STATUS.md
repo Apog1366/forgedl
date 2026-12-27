@@ -134,6 +134,10 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - A URL that names no host (`https://:443/x`) or a port past 65535 is refused by the
   CLI and the service, naming why, and nothing is recorded; it was retried 4 times and
   failed naming only the URL (#148).
+- A URL with a tab or a line break inside is refused by the CLI, a URL file and the
+  service, `Invalid URL: it holds a tab or a line break`. It was recorded with it and
+  fetched without it, as urlsplit and yarl take one out: `info` showed the tab, and a
+  line break in the port made the URL span two lines (#155).
 
 ### The event stream
 

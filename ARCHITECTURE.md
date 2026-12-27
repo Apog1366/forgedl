@@ -152,8 +152,9 @@ with aiohttp. The service makes one for its lifetime.
 
 `DownloadManager.download(download, config, site, owns_partial_file)`:
 
-1. refuses a URL that is not HTTP or HTTPS, or that names no host or a port past 65535
-   (`utils.http_url`, naming why), and creates the destination's folder;
+1. refuses a URL that is not HTTP or HTTPS, that names no host or a port past 65535,
+   or that holds a tab or a line break (`utils.http_url`, naming why), and creates the
+   destination's folder;
 2. refuses a destination that is a folder (`IsADirectoryError`, `Destination is a
    folder, not a file`), and one that holds a non-empty file, unless the download has
    a validator (ETag or Last-Modified) to resume it with: `FileExistsError`, `File
@@ -416,7 +417,9 @@ the other connections are served meanwhile.
 port past 65535 (400, naming why, nothing recorded: `Invalid URL: it names no host`),
 as the CLI does before it sends one, and records a URL as `utils.http_url` gives it: its
 scheme in lower case (`HTTP://` is `http://`, RFC 3986), with no spaces around it, the
-URL the downloader fetches. It records the download as pending, gives it the
+URL the downloader fetches. A URL with a tab or a line break inside is refused too
+(`Invalid URL: it holds a tab or a line break`): urlsplit and yarl take one out
+wherever it is, so it would be recorded with one and fetched without. It records the download as pending, gives it the
 next id (one more than the highest), and starts it at once as an asyncio task of the
 service's loop (`download_tasks`); it publishes `added` and replies with the id and the
 destination it recorded (`output_path`).

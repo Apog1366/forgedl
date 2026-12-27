@@ -614,5 +614,11 @@ is made.
   at once, `Download failed after 1 attempt: Redirected to a URL that is not HTTP or
   HTTPS: ftp://host/x.bin`. It was retried 4 times and ended `Download failed after
   4 attempts: ftp://host/x.bin`, naming no cause (#155).
+- A URL with a tab or a line break inside is refused, `Invalid URL: it holds a tab or
+  a line break`, by `download`, a URL file and the service. It was recorded with it
+  and fetched without it, as urlsplit and yarl take one out wherever it is:
+  `download $'http://host/f/in\ttab.bin'` fetched `/f/intab.bin` and `info` showed
+  the tab, and a line break in the port made `info`'s URL span two lines. A download
+  recorded before this with one fails at once with the same text (#155).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -46,15 +46,20 @@ TYPED = "list"
 TITLE = ["Forge-DL - CLI Dashboard", "Service: RUNNING", ""]
 
 
-def row(download_id: int) -> str:
-    """Download #``download_id``'s row: 59 cells, one line at 80 columns."""
-    name = f"file-{download_id:02}.bin"
+# A download's file name, from its id.
+NAME = "file-{:02}.bin"
+
+
+def row(download_id: int, name: str = NAME) -> str:
+    """Download #``download_id``'s row among names all as wide as its own: 59
+    cells with :data:`NAME`, one line at 80 columns."""
+    name = name.format(download_id)
     return f"  #{download_id:<4} {name} completed   #################### 100.0%"
 
 
-def info(download_id: int) -> list[str]:
+def info(download_id: int, name: str = NAME) -> list[str]:
     """The answer of ``info`` for the download: 7 lines."""
-    name = f"file-{download_id:02}.bin"
+    name = name.format(download_id)
     return [
         f"Download #{download_id}:",
         f"  URL: http://127.0.0.1:9/{name}",
@@ -76,11 +81,12 @@ def _two_lines(download_id: int) -> list[str]:
 VERIFY_1 = ["Verified download #1:", f"SHA-256={SHA}"]
 
 
-def _view(download_id: int) -> DownloadView:
+def _view(download_id: int, name: str = NAME) -> DownloadView:
+    name = name.format(download_id)
     return DownloadView(
         id=download_id,
-        url=f"http://127.0.0.1:9/file-{download_id:02}.bin",
-        output_path=f"/downloads/file-{download_id:02}.bin",
+        url=f"http://127.0.0.1:9/{name}",
+        output_path=f"/downloads/{name}",
         status="completed",
         downloaded_bytes=1000,
         total_bytes=1000,
@@ -93,13 +99,13 @@ def _view(download_id: int) -> DownloadView:
 class _Producer:
     """Stands in for the app's producer: its service has each download."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str = NAME) -> None:
         async def send(method: str, params: dict):
             download_id = params["download_id"]
             if method == "VERIFY_DOWNLOAD":
                 verified = {"download_id": download_id, "verified": True, "sha256": SHA}
                 return True, verified, None
-            view = _view(download_id)
+            view = _view(download_id, name)
             record = {
                 "id": download_id,
                 "url": view.url,
@@ -113,13 +119,16 @@ class _Producer:
         self.api = api.AsyncServiceAPI(send)
 
 
-async def _app(downloads: int, *commands: str) -> InteractiveDashboard:
+async def _app(
+    downloads: int, *commands: str, name: str = NAME
+) -> InteractiveDashboard:
     """The app with ``downloads`` completed downloads, after ``commands``."""
+    views = tuple(_view(i, name) for i in range(1, downloads + 1))
     state = AppState()
-    state.publish(AppSnapshot(downloads=tuple(map(_view, range(1, downloads + 1)))))
+    state.publish(AppSnapshot(downloads=views))
     state.set_connection(service_connected=True)
     dashboard = InteractiveDashboard(app_state=state)
-    executor = CommandExecutor(_Producer())
+    executor = CommandExecutor(_Producer(name))
     for text in commands:
         name, *args = text.split()
         parsed = ParsedCommand(raw=text, command=name, args=args)

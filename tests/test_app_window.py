@@ -1,0 +1,180 @@
+"""The interactive app's window as prompt_toolkit draws it (#154).
+
+What prompt_toolkit does on its own, that the app did not count on:
+
+* It counts some characters' cells otherwise than Rich, which lays the output
+  area out: a flag (two regional indicators, 🇯🇵) is 2 cells to Rich, 4 to
+  prompt_toolkit. A row Rich laid out in one line of 80 cells took two lines
+  of the window, uncounted, so the newest answer's end went below the window.
+
+The windows are drawn as in ``test_app_screen``: the output area and the input
+line together, at a fixed size.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+
+import pytest
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.formatted_text import fragment_list_to_text
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.layout.screen import Char
+from rich.console import Console
+from rich.text import Text
+
+from forgedl.interactive.app import _lines, _text_to_fragments
+
+from .test_app_screen import (
+    TYPED,
+    VERIFY_1,
+    _app,
+    _draw,
+    _hidden_line,
+    _Terminal,
+    _text,
+    _until,
+    info,
+    row,
+)
+
+FLAG = "\U0001f1ef\U0001f1f5"  # 🇯🇵: J and P, two regional indicators
+# The issue's names: 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-01.bin and on.
+FLAGS = FLAG * 6 + "-trip-{:02}.bin"
+
+
+def _cells(text: str) -> int:
+    """The cells prompt_toolkit's window gives ``text``."""
+    return sum(Char(char).width for char in text)
+
+
+def _until_blank(drawn: list[str]) -> list[str]:
+    """``drawn`` without the blank lines at its end."""
+    while drawn and not drawn[-1]:
+        drawn = drawn[:-1]
+    return drawn
+
+
+class TestAFlagInAName:
+    """Line 1: 22 downloads named 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin, 80x24, after
+    verify 1 then info 2. info 2 ended at ``Status: completed``, its last 3
+    lines below the window; at the issue's base, all of it."""
+
+    @pytest.fixture
+    async def flags(self):
+        return await _app(22, "verify 1", "info 2", name=FLAGS)
+
+    @pytest.mark.parametrize("rows", [24, 20, 40])
+    async def test_the_whole_newest_answer_shows(self, flags, rows: int) -> None:
+        drawn = _draw(flags, 80, rows)
+
+        assert drawn[-1] == TYPED
+        # A row taken out can leave a blank line above the input line.
+        assert _until_blank(drawn[:-1])[-7:] == info(2, FLAGS)
+        assert VERIFY_1[-1] in drawn
+        assert "Downloads: 22" in drawn
+        # The newest row shows whole, on as many lines as it takes.
+        assert row(22, FLAGS) in "".join(drawn)
+        assert len(_hidden_line(drawn)) == 1
+
+    async def test_each_line_counted_is_one_line_of_the_window(self, flags) -> None:
+        """The window wraps none of the lines the output area counts: drawn
+        in as many lines as it counts, each shows as it was counted."""
+        content = flags._render_output().content.create_content(80, 200)
+        counted = [
+            fragment_list_to_text(content.get_line(i)).rstrip()
+            for i in range(content.line_count)
+        ]
+
+        drawn = _draw(flags, 80, len(counted) + 1)
+
+        assert drawn == [*counted, TYPED]
+        assert counted[-7:] == info(2, FLAGS)
+
+    async def test_a_resize_of_the_running_app(self) -> None:
+        """The running app, told its terminal is 80x24 (SIGWINCH) after 80x40,
+        shows the whole newest answer."""
+        terminal = _Terminal(80, 40)
+        with (
+            create_pipe_input() as pipe,
+            create_app_session(input=pipe, output=terminal),
+        ):
+            dashboard = await _app(22, "verify 1", "info 2", name=FLAGS)
+            task = asyncio.ensure_future(dashboard.run_async())
+
+            def drawn(height: int) -> list[str]:
+                screen = dashboard.app.renderer._last_screen if dashboard.app else None
+                return _text(screen, 80, height) if screen else []
+
+            try:
+                await _until(lambda: drawn(40)[-1:] == [TYPED])
+                terminal.size = Size(rows=24, columns=80)
+                os.kill(os.getpid(), signal.SIGWINCH)
+                await _until(lambda: drawn(24)[-1:] == [TYPED])
+                shown = drawn(24)
+            finally:
+                dashboard._request_exit(None)
+                await asyncio.wait_for(task, 5.0)
+
+        assert shown[-1] == TYPED
+        assert _until_blank(shown[:-1])[-7:] == info(2, FLAGS)
+
+
+# Texts whose characters Rich and prompt_toolkit may count otherwise: flags, a
+# family emoji (three joined by two zero-width joiners), a sun with an emoji
+# variation selector, an accent that combines, CJK and control characters
+# (prompt_toolkit shows \x01 as ^A and \x85 as <85>).
+TEXTS = {
+    "flags": FLAG * 30,
+    "letters then flags": "a" * 70 + FLAG * 8,
+    "a family": "\U0001f468‍\U0001f469‍\U0001f467 " * 12,
+    "a sun": "☀️" * 50,
+    "an accent": "é" * 90,
+    "CJK": "日本語のファイル名" * 6,
+    "control characters": "a\x01b\x85c " * 20,
+}
+
+
+class TestTheLinesAsTheWindowCountsThem:
+    """Each line the output area lays out fits its window as prompt_toolkit
+    counts the cells, with nothing lost and every style kept."""
+
+    @pytest.mark.parametrize("width", [80, 40, 7, 4])
+    @pytest.mark.parametrize("text", TEXTS.values(), ids=list(TEXTS))
+    def test_each_line_fits_and_none_is_lost(self, text: str, width: int) -> None:
+        console = Console()
+        content = Text(text)
+
+        lines = _lines(console, content, width)
+
+        assert all(_cells(fragment_list_to_text(line)) <= width for line in lines)
+        laid = fragment_list_to_text(_text_to_fragments(console, content, width))
+        assert "".join(map(fragment_list_to_text, lines)) == laid.replace("\n", "")
+
+    def test_a_line_of_flags_is_split_where_the_window_wraps_it(self) -> None:
+        """30 flags: 60 cells to Rich, which leaves them on one line of 80; 120
+        to prompt_toolkit, whose window wraps them after 20."""
+        lines = _lines(Console(), Text(FLAG * 30), 80)
+
+        assert list(map(fragment_list_to_text, lines)) == [FLAG * 20, FLAG * 10]
+
+    def test_the_styles_are_kept(self) -> None:
+        """A style that goes on past the split goes on on the next line."""
+        console = Console()
+        content = Text.from_markup(f"[green]{FLAG * 25}[/]{FLAG * 5}")
+
+        lines = _lines(console, content, 80)
+
+        def cells(fragments) -> list[tuple[str, str]]:
+            return [(style, char) for style, text, *_ in fragments for char in text]
+
+        assert [len(cells(line)) for line in lines] == [40, 20]
+        whole = cells(_text_to_fragments(console, content, 80))
+        assert [cell for line in lines for cell in cells(line)] == [
+            cell for cell in whole if cell[1] != "\n"
+        ]
+        assert {style for style, _ in cells(lines[1])[:10]} == {"green"}
+        assert "green" not in {style for style, _ in cells(lines[1])[10:]}

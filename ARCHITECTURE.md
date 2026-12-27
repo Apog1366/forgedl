@@ -963,8 +963,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   its window (`_ScreenControl`), not at the console's (`COLUMNS`, else the
   terminal's), so a line wider than the window goes on to the next one; a word too
   long for a line, as a path or a SHA-256, is broken at its edge. Should
-  prompt_toolkit count a character's cells otherwise than Rich, the window wraps the
-  rest of the line, so none is cut (#141).
+  prompt_toolkit count a character's cells otherwise than Rich, as a flag (two
+  regional indicators, 🇯🇵), 4 cells to prompt_toolkit and 2 to Rich, the rest of the
+  line goes on the next, so none is cut (#141). It is split there, where the window
+  would wrap it (`_wrapped`), so each line the output area counts is one line of the
+  window (#154).
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

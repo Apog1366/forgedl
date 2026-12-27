@@ -10,6 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import aiohttp
 import pytest
 from aiohttp import ClientConnectorCertificateError, ClientSession, web
 
@@ -1742,8 +1743,8 @@ async def test_a_host_that_does_not_resolve_names_no_tls_setting(
 
 @pytest.fixture
 async def redirect_server():
-    """A local server whose ``/loop`` redirects to itself, and ``/nowhere``
-    to a URL with no host."""
+    """A local server whose ``/loop`` redirects to itself, ``/nowhere`` to a
+    URL with no host, and ``/ftp`` to a URL that is not HTTP or HTTPS."""
 
     async def loop(request: web.Request) -> web.Response:
         return web.Response(status=302, headers={"Location": "/loop"})
@@ -1751,9 +1752,15 @@ async def redirect_server():
     async def nowhere(request: web.Request) -> web.Response:
         return web.Response(status=302, headers={"Location": "http://:80/x.bin"})
 
+    async def ftp(request: web.Request) -> web.Response:
+        return web.Response(
+            status=302, headers={"Location": "ftp://127.0.0.1/x.bin"}
+        )
+
     app = web.Application()
     app.router.add_get("/loop", loop)
     app.router.add_get("/nowhere", nowhere)
+    app.router.add_get("/ftp", ftp)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -1809,6 +1816,36 @@ async def test_a_redirect_to_a_url_with_no_host_is_not_retried(
     assert download.status == DownloadStatus.FAILED
     assert download.error.startswith(
         "Download failed after 1 attempt: Invalid URL: http://:80/x.bin"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks", [1, 4])
+async def test_a_redirect_to_a_url_that_is_not_http_is_not_retried(
+    tmp_path: Path,
+    redirect_server: str,
+    chunks: int,
+) -> None:
+    """It fails at once, naming why: it was retried, and failed 'Download
+    failed after 4 attempts: ftp://127.0.0.1/x.bin', aiohttp's text for it
+    being only the URL."""
+
+    manager = DownloadManager()
+    manager.set_max_concurrent_chunks(chunks)
+    download = make_download(f"{redirect_server}/ftp", tmp_path / "x.bin")
+
+    await manager.download(
+        download, DownloadConfig(retry_attempts=3, retry_backoff_max=0.01)
+    )
+
+    assert download.status == DownloadStatus.FAILED
+    if not hasattr(aiohttp, "NonHttpUrlClientError"):
+        # aiohttp before 3.10 raises a ValueError for it, never retried.
+        assert download.error == "Can redirect only to http or https"
+        return
+    assert download.error == (
+        "Download failed after 1 attempt: Redirected to a URL that is not "
+        "HTTP or HTTPS: ftp://127.0.0.1/x.bin"
     )
 
 

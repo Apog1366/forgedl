@@ -250,9 +250,10 @@ ranges of the compressed stream instead of the file.
   verification (self-signed, expired, another host's, an unknown CA's) is not: no
   retry passes it, so the download, or its chunk, fails at once (`no_retry_passes`).
   Nor is a URL no request can be made to, as a redirect may give one with no host
-  (aiohttp's `InvalidURL`). A URL of a download with no host or a port past 65535
-  never gets as far as a request: `utils.http_url` refuses it, naming why, as the
-  CLI and `ADD_DOWNLOAD` refuse it (section 6.3).
+  (aiohttp's `InvalidURL`) or one that is not HTTP or HTTPS (`Location:
+  ftp://host/x.bin`, aiohttp's `NonHttpUrlClientError`). A URL of a download with no
+  host or a port past 65535 never gets as far as a request: `utils.http_url` refuses
+  it, naming why, as the CLI and `ADD_DOWNLOAD` refuse it (section 6.3).
 - A download retries `retry_attempts` (3) times, waiting 1 second, then
   `retry_backoff_base` (1.5) times longer each time, up to `retry_backoff_max` (30).
 - A chunk retries on its own, with the same waits. An attempt that kept new bytes does
@@ -271,7 +272,9 @@ ranges of the compressed stream instead of the file.
   an HTTPS server?)`.
 - A redirect loop reads `Too many redirects: 10 from URL (is it a redirect loop?)`,
   and a URL no request can be made to `Invalid URL: URL`, with aiohttp's reason when
-  it gives one: aiohttp's own texts are `0, message='', url=...` and the bare URL.
+  it gives one: aiohttp's own texts are `0, message='', url=...` and the bare URL. A
+  redirect to a URL that is not HTTP or HTTPS reads `Redirected to a URL that is not
+  HTTP or HTTPS: URL`, where aiohttp's text is the bare URL too.
 - The failures a download expects are `EXPECTED_FAILURES`: `DownloadError`, aiohttp's
   errors, a timeout, `OSError` and `ValueError`. Any failure ends the download as
   failed, with its text in `error`; it never ends the caller. A cancellation (a pause,

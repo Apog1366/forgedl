@@ -76,6 +76,9 @@ that last updated this page (#11). The version is 0.1.0, not released yet.
 - A redirect loop says so, `Too many redirects: 10 from URL (is it a redirect
   loop?)`, and a redirect to a URL no request can be made to says `Invalid URL` and
   is not retried; they read `0, message='', url=...` and the bare URL (#148).
+- A redirect to a URL that is not HTTP or HTTPS (`ftp://`) fails at once, `Redirected
+  to a URL that is not HTTP or HTTPS: URL`; it was retried and failed naming only the
+  URL (#155).
 - Chunk files follow `XDG_DATA_HOME`, beside the database, and a download paused with
   them in the old home folder moves them on resume (#43), then removes the old
   `chunks` and `forgedl` folders when it leaves them empty (#54).

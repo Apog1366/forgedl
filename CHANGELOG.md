@@ -610,5 +610,9 @@ is made.
   window narrowed to 2 columns and widened back to 80 showed `s` until Home was
   pressed, a long URL in a wider window kept its start hidden, and `lis` from the
   history after a long command showed nothing of it (#154).
+- A redirect to a URL that is not HTTP or HTTPS (`Location: ftp://host/x.bin`) fails
+  at once, `Download failed after 1 attempt: Redirected to a URL that is not HTTP or
+  HTTPS: ftp://host/x.bin`. It was retried 4 times and ended `Download failed after
+  4 attempts: ftp://host/x.bin`, naming no cause (#155).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

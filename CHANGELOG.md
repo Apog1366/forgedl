@@ -644,6 +644,13 @@ is made.
   name is cut at 20 cells then, and a window of 70 columns or more shows each row on
   one line. The column is never cut under 10 cells: under 70 columns the speed goes on
   the next line (#157).
+- The interactive app's `download -i` or `download -o` with nothing after it, and
+  `download` with an option it does not take (`download -x URL`), add nothing and say
+  what is wrong: `Error: -i needs the path of a file of URLs after it: download -i
+  FILE`, `Error: Unknown option -x: download takes -o PATH and -i FILE`. The option was
+  sent to the service as a URL, and the answer was `Added 0 download(s).` (1 with the
+  URL) and `Error: Invalid URL: only HTTP and HTTPS URLs are supported`, naming neither
+  the option nor what was missing (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

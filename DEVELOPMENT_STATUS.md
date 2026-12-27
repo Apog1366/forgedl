@@ -220,6 +220,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - The path of a file of URLs, typed alone or given to `download`, adds a download of
   each URL in it, as `download -i FILE` does (#124). A URL of another scheme, or with
   no scheme, is not read as a path: the service's refusal is shown (#141).
+- Its `download -i` or `download -o` with nothing after it, and an option `download`
+  does not take (`download -x URL`), add nothing and name the option (#157).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a

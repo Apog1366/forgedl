@@ -1030,7 +1030,11 @@ draw them yet.
 The app's commands are those of [README.md](README.md#the-interactive-app):
 `download` (with `-o`/`--output` and `-i`/`--input`), `list`, `info`, `pause`,
 `resume`, `cancel`, `retry`, `verify`, `flush`, `help`, `clear` and `exit` (`quit`,
-`q`). Its `flush` only counts the records a flush would delete; it deletes none.
+`q`). Its `download` sends nothing when `-i` or `-o` has nothing after it, or when
+it is given an option it does not take, and its answer names the option (#157);
+text read as a path (`-urls.txt`, `is_file_input`) is not an option, and what
+follows `-i` or `-o` is its value. Its `flush` only counts the records a flush would
+delete; it deletes none.
 It counts the list `forgedl flush` deletes, from the API's `flushable`.
 
 ## 10. Storage

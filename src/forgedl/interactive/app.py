@@ -576,6 +576,15 @@ class _InputLine(Window):
 # ---------------------------------------------------------------------------
 # Command executor: runs each command as a task on the app's loop.
 # ---------------------------------------------------------------------------
+# download's options: what each needs after it, and its usage as help gives it.
+_DOWNLOAD_OPTIONS = {
+    "-i": ("the path of a file of URLs", "download -i FILE"),
+    "--input": ("the path of a file of URLs", "download -i FILE"),
+    "-o": ("a path", "download -o PATH <URL>"),
+    "--output": ("a path", "download -o PATH <URL>"),
+}
+
+
 def _local_feedback(parsed: ParsedCommand):
     """The feedback of a command that needs no service, else None."""
     if parsed.command == "help":
@@ -657,7 +666,13 @@ class CommandExecutor(CommandExecutorProtocol):
 
     # -- download --------------------------------------------------------
     async def _run_download(self, parsed: ParsedCommand, interface: CommandInterface):
-        # ``-i`` / input file support.
+        """Add a download for each URL given, or in each file of URLs.
+
+        ``-i FILE`` (``--input``) names a file of URLs and ``-o PATH``
+        (``--output``) where to save. Either with nothing after it, or another
+        option, sends nothing and says so, naming it (#157): each was sent to
+        the service as a URL, which refused it as not HTTP or HTTPS.
+        """
         args = list(parsed.args)
         input_file = None
         output = None
@@ -665,14 +680,26 @@ class CommandExecutor(CommandExecutorProtocol):
         i = 0
         while i < len(args):
             a = args[i]
-            if a in ("-i", "--input") and i + 1 < len(args):
-                input_file = args[i + 1]
+            if a in _DOWNLOAD_OPTIONS:
+                if i + 1 == len(args):
+                    what, usage = _DOWNLOAD_OPTIONS[a]
+                    return _text_rich(
+                        f"[red]Error:[/] {escape(a)} needs {what} after it: {usage}",
+                        "red",
+                    )
+                if a in ("-i", "--input"):
+                    input_file = args[i + 1]
+                else:
+                    output = args[i + 1]
                 i += 2
                 continue
-            if a in ("-o", "--output") and i + 1 < len(args):
-                output = args[i + 1]
-                i += 2
-                continue
+            if a.startswith("-") and a != "-" and not is_file_input(a):
+                # Text read as a path (``-urls.txt``) is a file of URLs.
+                return _text_rich(
+                    f"[red]Error:[/] Unknown option {escape(a)}: download takes "
+                    "-o PATH and -i FILE",
+                    "red",
+                )
             positional.append(a)
             i += 1
 

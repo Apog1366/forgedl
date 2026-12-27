@@ -97,7 +97,9 @@ Ctrl+C                Leave the app
 `download` saves in the folder the app was started from: the URL's file name, or a
 relative `-o` path resolved there; an absolute `-o` path is used as given. One that
 starts with `~/` names your home folder and `~user/` that user's, as in the shell;
-any other `~` name, as `~tmp.bin`, is a file in the app's folder.
+any other `~` name, as `~tmp.bin`, is a file in the app's folder. `-i` or `-o` with
+nothing after it, or an option `download` does not take, as `-w`, adds nothing and
+says which.
 
 ### The commands
 

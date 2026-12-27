@@ -1044,7 +1044,26 @@ loop, prompt_toolkit's, and starts no thread beside it:
   after its cells are erased, with the cell after it, and each cell past it at its own
   column. A terminal that draws a skin tone in cells of its own loses one counted as
   no cell under the text after it, not that text; tmux 3.4, which joins a skin tone
-  into its emoji, leaves the 2 cells Rich 13 counts blank.
+  into its emoji, leaves the 2 cells Rich 13 counts blank. prompt_toolkit's window
+  puts a character of no cell in a cell of its own before it merges it into the cell
+  before, and the next character is written over that cell; after a line's last one
+  nothing is, so in tmux 3.4 `info` of a download named `end👍🏽` read
+  `/downloads/end👍🏽🏽`. `_FlagWindow` empties such a cell first (`_drop_strays`).
+  An emoji that takes a skin tone and that Unicode, Rich and prompt_toolkit count as 1
+  cell (☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐, `_NARROW_BASES`) is drawn in 2 by tmux 3.4, also with
+  its skin tone, and the cell after it, written at its counted column, erased it: a
+  slow download named `☝🏽-up-long-name-for-row.bin` at 80x24 read
+  ` -up-long-name-for-…`. Such an emoji with a skin tone now takes 2 cells. To Rich,
+  through a variation selector 16 between them (`_widened`), which Rich 15 counts as a
+  cell more: `_lines` widens each text it lays out (`_widened_text`, which keeps its
+  styles), and `_name_column` and `_fit` the names they measure and cut, so the rows
+  line up. To prompt_toolkit, through a cell after it of the class `toned-second`
+  (`_padded`), which `_anchor_flags` joins to it as its second cell
+  (`_join_seconds`); the selector is dropped, so a terminal is sent the emoji as
+  Unicode writes it. Rich 13 counts a skin tone as 2 cells of its own and the selector
+  as none, so nothing is widened; a skin tone in a cell of its own is written with the
+  character before it, as one character of the screen in the cells counted, and tmux
+  3.4 leaves the last of them blank.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

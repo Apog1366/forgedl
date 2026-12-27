@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache, cached_property, partial
@@ -67,7 +69,7 @@ from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console
 from rich.style import Style
-from rich.text import Text
+from rich.text import Span, Text
 
 from ..api import (
     FLUSHABLE_STATUSES,
@@ -166,13 +168,15 @@ def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTupl
     """``content`` laid out at ``width`` cells, as the lines it takes on the
     screen. Each flag's second regional indicator is marked first
     (:func:`_marked`), so a line a word was folded in a flag of shows its run
-    of flags as the text pairs it."""
-    content = _marked(content)
+    of flags as the text pairs it. An emoji of 1 cell with a skin tone, as
+    ☝🏽, takes 2 cells, as tmux 3.4 draws it (:func:`_widened`,
+    :func:`_padded`)."""
+    content = _marked(_widened_text(content))
     lines = list(split_lines(_text_to_fragments(console, content, width)))
     # Rich ends the text with a newline, after which no text is shown.
     if lines and not fragment_list_to_text(lines[-1]):
         lines.pop()
-    return [part for line in lines for part in _wrapped(line, width)]
+    return [part for line in lines for part in _wrapped(_padded(line), width)]
 
 
 @cache
@@ -240,6 +244,23 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # prompt_toolkit counts a skin tone as Rich does too (Rich 13 counts 2), and
 # each cell past one is written at its own column, as past a flag.
 #
+# prompt_toolkit's window puts a character of no cell, as such a skin tone, in
+# a cell of its own before it merges it into the cell before, and the next
+# character is written over that cell. After a line's last character nothing
+# is: with info of a download named end👍🏽, its Destination read
+# .../end👍🏽🏽, the skin tone drawn again and joined to its emoji by tmux 3.4.
+# So that cell is emptied (_drop_strays).
+#
+# An emoji that takes a skin tone and that Unicode, Rich and prompt_toolkit
+# count as 1 cell, as ☝, is drawn in 2 by tmux 3.4, also with its skin tone.
+# Written at its counted column, the cell after ☝🏽 erased it: a slow
+# download named ☝🏽-up-long-name-for-row.bin read ' -up-long-name-for-…'. So
+# such an emoji with a skin tone takes 2 cells: to Rich with a variation
+# selector 16 (VS16) after the emoji, which Rich 15 counts as a cell more
+# (_widened), and to prompt_toolkit with a cell after it, which the screen
+# joins to it (_padded, _join_seconds). Rich 13 counts a skin tone as 2 cells
+# of its own; it is written with its emoji, as one character of the screen.
+#
 # A run of regional indicators pairs into flags from its start in the text,
 # and a line's edge may cut it between a flag's two: where a word too long
 # for a line is folded, or where the input line's sideways scroll hides the
@@ -261,6 +282,82 @@ _SKIN_TONES = frozenset(map(chr, range(0x1F3FB, 0x1F400)))
 _SECOND = "class:flag-second"
 _SECOND_MARK = "flag-second"
 _SECOND_STYLE = Style.from_meta({_SECOND_MARK: True})
+
+# The emoji that take a skin tone (Unicode's emoji modifier bases) and that
+# Unicode, Rich and prompt_toolkit count as 1 cell: ☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐.
+# tmux 3.4 draws each in 2.
+_NARROW_BASES = frozenset(
+    "\U0000261d\U000026f9\U0000270c\U0000270d"
+    "\U0001f3cb\U0001f3cc\U0001f574\U0001f575\U0001f590"
+)
+# Variation selector 16: the character before it shows as an emoji.
+_VS16 = "\N{VARIATION SELECTOR-16}"
+_BASE = "[" + "".join(sorted(_NARROW_BASES)) + "]"
+_TONE = "[" + "".join(sorted(_SKIN_TONES)) + "]"
+# One of them right before a skin tone; one with VS16 between, as widened.
+_TONED_BASE = re.compile(f"{_BASE}(?={_TONE})")
+_WIDENED = re.compile(f"({_BASE}){_VS16}({_TONE})")
+# The class of the cell after one widened, which is its second cell.
+_TONED_SECOND = "class:toned-second"
+
+
+@cache
+def _vs16_widens(base: str) -> bool:
+    """Whether Rich counts ``base`` with VS16 after it as a cell more: Rich 15
+    does, Rich 13 does not."""
+    return cell_len(base + _VS16) > cell_len(base)
+
+
+def _widened(text: str) -> str:
+    """``text`` with VS16 between each emoji of :data:`_NARROW_BASES` and the
+    skin tone right after it, where Rich then counts the two as 2 cells, as
+    tmux 3.4 draws them; Rich 15 counts ☝🏽 as 1. Rich 13, which counts a
+    skin tone as 2 cells, does not count VS16: there the text is kept."""
+    return _TONED_BASE.sub(
+        lambda found: found[0] + _VS16 if _vs16_widens(found[0]) else found[0], text
+    )
+
+
+def _widened_text(content: Text) -> Text:
+    """``content`` widened as :func:`_widened` widens its text, with its
+    styles: a VS16 is in each style of both characters around it."""
+    places = [
+        found.end()
+        for found in _TONED_BASE.finditer(content.plain)
+        if _vs16_widens(found[0])
+    ]
+    if not places:
+        return content
+    widened = content.blank_copy(_widened(content.plain))
+    widened.spans = [
+        Span(
+            start + bisect_right(places, start), end + bisect_left(places, end), style
+        )
+        for start, end, style in content.spans
+    ]
+    return widened
+
+
+def _padded(line: StyleAndTextTuples) -> StyleAndTextTuples:
+    """``line`` with a cell after each emoji :func:`_widened` that Rich counts
+    as a cell more than prompt_toolkit (☝🏽 is 2 cells to Rich 15, 1 to
+    prompt_toolkit): its second cell, of the class :data:`_TONED_SECOND`,
+    which the screen joins to it (:func:`_join_seconds`). Its VS16 is
+    dropped, so a terminal is sent ☝🏽 as Unicode writes it."""
+    if not any(_WIDENED.search(text) for _, text, *_ in line):
+        return line
+    padded: StyleAndTextTuples = []
+    for style, text, *_ in line:
+        start = 0
+        for found in _WIDENED.finditer(text):
+            emoji, tone = found.groups()
+            if cell_len(found[0]) != _cells(emoji) + _cells(tone) + 1:
+                continue
+            head = text[start : found.start()] + emoji + tone
+            padded += [(style, head), (f"{style} {_TONED_SECOND}", " ")]
+            start = found.end()
+        padded.append((style, text[start:]))
+    return padded
 
 
 def _count_as_rich_does() -> None:
@@ -359,6 +456,30 @@ def _toned(char: Char) -> bool:
     return not _SKIN_TONES.isdisjoint(char.char)
 
 
+def _lone_tone(char: Char) -> bool:
+    """Whether a screen's cell holds a skin tone of its own, not merged into
+    the emoji before it: Rich 13 counts one as 2 cells."""
+    return char.char[:1] in _SKIN_TONES
+
+
+def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
+    """Join each cell of the class :data:`_TONED_SECOND` in ``row``, from
+    ``left`` to ``right``, to the emoji with a skin tone before it, as its
+    second cell (:func:`_padded`): the emoji is one character of the screen
+    in 2 cells, as prompt_toolkit puts a wide character."""
+    seconds = [
+        x
+        for x, char in row.items()
+        if left < x < right and _TONED_SECOND in char.style.split()
+    ]
+    for x in seconds:
+        emoji = row[x - 1]
+        if _toned(emoji) and emoji.width == 1:
+            wide = Char(emoji.char, emoji.style)
+            wide.width = 2
+            row[x - 1], row[x] = wide, Char("", emoji.style)
+
+
 def _anchor_flags(screen: Screen, area: WritePosition) -> None:
     """Make the terminal show the flags and skin tones of the lines in
     ``area`` of ``screen`` where prompt_toolkit counts them, however it draws
@@ -372,7 +493,10 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
     * A run of regional indicators, paired into flags from its start, is
       written from its last flag to its first (:func:`_write_backwards`), so
       no flag is written beside another's regional indicators, which tmux 3.4
-      would join it into. A cell with a skin tone is a run of its own.
+      would join it into. A cell with a skin tone is a run of its own, taking
+      its second cell first where it has one (:func:`_join_seconds`); a skin
+      tone in a cell of its own (:func:`_lone_tone`) is a run with the
+      character before it, from which the line's anchored cells start.
     * A run that starts with a flag's second regional indicator (:func:`_second`),
       its first cut off by the line's edge, starts at the next: that one is
       written as a blank cell, since tmux 3.4 draws a regional indicator
@@ -385,6 +509,7 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
     left, right = area.xpos, area.xpos + area.width
     for y in range(area.ypos, area.ypos + area.height):
         row = screen.data_buffer[y]
+        _join_seconds(row, left, right)
         flags = [
             x
             for x, char in row.items()
@@ -395,6 +520,9 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
         escapes = screen.zero_width_escapes[y]
         cells = []
         x = min(flags)
+        if _lone_tone(row[x]) and x > left:
+            # The character before it: one of 2 cells leaves its second empty.
+            x -= 2 if x - 2 >= left and not row[x - 1].char else 1
         while x < right:
             cells.append(x)
             x += row[x].width or 1
@@ -404,6 +532,13 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
             char = row[cells[i]]
             if _toned(char):
                 end += 1
+            elif (
+                i + 1 < len(cells)
+                and _lone_tone(row[cells[i + 1]])
+                and char.char.strip()
+                and not _flagged(char)
+            ):
+                end += 2
             elif not _second(char):
                 while end < len(cells) and _flagged(row[cells[end]]):
                     end += 1
@@ -423,7 +558,8 @@ def _write_backwards(
 ) -> None:
     """Have prompt_toolkit write the regional indicators in the cells ``run``
     of a screen's ``row`` from the last flag to the first; a run of one cell
-    with a skin tone, as one flag.
+    with a skin tone, or of a character and a skin tone of its own, as one
+    flag.
 
     The cells hold the flags in that order, and the escape before each flag
     moves the cursor to its own column, the first one after erasing the run's
@@ -433,6 +569,8 @@ def _write_backwards(
     writes them one after the other and a terminal joins them: written apart,
     the second one in the window's last column came after a carriage return
     and a move to that column, which prompt_toolkit writes before that column.
+    Each flag keeps the cells its own took: an emoji with a skin tone joined
+    to its second cell (:func:`_join_seconds`) takes 2.
 
     The run's cells, and the cell ``after`` it, take a style class named after
     the run's place and text, so prompt_toolkit writes all of them when one
@@ -453,6 +591,7 @@ def _write_backwards(
     for flag in reversed([run[i : i + 2] for i in range(0, len(run), 2)]):
         style = chars[flag[0]].style + tag
         glyph = Char("".join(chars[x].char for x in flag), style)
+        glyph.width = sum(chars[x].width for x in flag)
         row[slot] = glyph
         for x in range(slot + 1, slot + glyph.width):
             row[x] = Char("", style)
@@ -474,9 +613,32 @@ def _plain(style: str) -> bool:
     return all(part.startswith(("class:", "[")) for part in style.split())
 
 
+def _drop_strays(screen: Screen, area: WritePosition) -> None:
+    """Empty each cell in ``area`` of ``screen`` that holds a character of no
+    cell alone.
+
+    prompt_toolkit's window puts such a character in a cell of its own, then
+    merges it into the cell before, where it shows; the next character is
+    written over that cell. A cell nothing was written over, after a line's
+    last character, held it twice: a skin tone was drawn again after its
+    emoji. The cell is left as the window leaves one past a line's text.
+    """
+    left, right = area.xpos, area.xpos + area.width
+    for y in range(area.ypos, area.ypos + area.height):
+        row = screen.data_buffer[y]
+        strays = [
+            x
+            for x, char in row.items()
+            if left <= x < right and char.char and not char.width
+        ]
+        for x in strays:
+            del row[x]
+
+
 class _FlagWindow(Window):
     """A window whose flags and skin tones the terminal shows where
-    prompt_toolkit counts them (:func:`_anchor_flags`)."""
+    prompt_toolkit counts them (:func:`_anchor_flags`), with no character of
+    no cell left after a line's text (:func:`_drop_strays`)."""
 
     def write_to_screen(
         self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
@@ -484,6 +646,7 @@ class _FlagWindow(Window):
         super().write_to_screen(
             screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
         )
+        _drop_strays(screen, write_position)
         _anchor_flags(screen, write_position)
 
 
@@ -1666,9 +1829,11 @@ def _name_column(names: Iterable[str], room: int | None = None) -> int:
 
     A column as wide as the longest name lines the rows up (#117) without
     padding short names to the cap, which cut a running download's speed in an
-    80-column terminal (#121). A wide character takes two cells.
+    80-column terminal (#121). A wide character takes two cells, and so does an
+    emoji of 1 cell with a skin tone, as ☝🏽 (:func:`_widened`).
     """
-    width = min(FILENAME_WIDTH, max(map(cell_len, names), default=0))
+    widths = (cell_len(_widened(name)) for name in names)
+    width = min(FILENAME_WIDTH, max(widths, default=0))
     return width if room is None else min(width, room)
 
 
@@ -1677,8 +1842,11 @@ def _fit(text: str, width: int) -> str:
     line up (#117).
 
     A longer text is cut, with a trailing ellipsis; a shorter one is padded
-    with spaces. A wide character, as in a CJK name, takes two cells.
+    with spaces. A wide character, as in a CJK name, takes two cells, and so
+    does an emoji of 1 cell with a skin tone, as ☝🏽: the text is widened as
+    its line is laid out (:func:`_widened`).
     """
+    text = _widened(text)
     if cell_len(text) > width > 1:
         text = set_cell_size(text, width - 1).rstrip() + "…"
     return set_cell_size(text, width)

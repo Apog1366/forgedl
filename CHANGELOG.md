@@ -600,5 +600,15 @@ is made.
   host`, `Invalid URL: its port is not a number from 0 to 65535`, and record nothing.
   A redirect to such a URL fails at once, `Invalid URL: URL` (#148).
 - The interactive app keeps the newest answer and downloads in view on a short window (#150).
+- The interactive app keeps the end of the newest answer in view on a short window
+  also when a download's name has flags (🇯🇵). prompt_toolkit counts a flag as 4
+  cells where Rich counts 2, so a row took a line more than the app counted: with 22
+  downloads named `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin` at 80x24, after `verify 1` and
+  `info 2`, the last lines of `info 2` were below the window (#154).
+- The interactive app's input line shows the typed text from its start once the
+  window is wide enough for it. It kept its sideways scroll: with `lis` typed, the
+  window narrowed to 2 columns and widened back to 80 showed `s` until Home was
+  pressed, a long URL in a wider window kept its start hidden, and `lis` from the
+  history after a long command showed nothing of it (#154).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

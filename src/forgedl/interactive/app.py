@@ -36,11 +36,12 @@ import asyncio
 import logging
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import accumulate
 from pathlib import Path
 
 from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import (
     StyleAndTextTuples,
     fragment_list_to_text,
@@ -54,6 +55,8 @@ from prompt_toolkit.layout.containers import (
 )
 from prompt_toolkit.layout.controls import BufferControl, UIContent, UIControl
 from prompt_toolkit.layout.layout import Layout
+from prompt_toolkit.layout.screen import Char
+from prompt_toolkit.utils import get_cwidth
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console
 from rich.text import Text
@@ -147,6 +150,40 @@ def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTupl
     # Rich ends the text with a newline, after which no text is shown.
     if lines and not fragment_list_to_text(lines[-1]):
         lines.pop()
+    return [part for line in lines for part in _wrapped(line, width)]
+
+
+@cache
+def _cells(char: str) -> int:
+    """The cells prompt_toolkit's window gives ``char``: a control character
+    shows as ``^A`` or ``<85>`` (:class:`Char`)."""
+    return Char(char).width
+
+
+def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
+    """``line`` as the lines a window ``width`` cells wide shows it in.
+
+    Rich and prompt_toolkit may count a character's cells otherwise: Rich
+    counts a flag (two regional indicators, 🇯🇵) as 2 cells, prompt_toolkit as
+    4. A line Rich laid out at ``width`` can then be wider than the window,
+    which wraps it before the character that does not fit (#141). Split here as
+    the window wraps it, each line the window shows is counted, so a name with
+    flags does not push the newest answer's end below the window (#154).
+    """
+    lines: list[StyleAndTextTuples] = [[]]
+    x = 0
+    for style, text, *_ in line:
+        start = 0
+        for i, char in enumerate(text):
+            cells = _cells(char)
+            if x + cells > width and x:
+                if i > start:
+                    lines[-1].append((style, text[start:i]))
+                lines.append([])
+                start, x = i, 0
+            x += cells
+        if start < len(text):
+            lines[-1].append((style, text[start:]))
     return lines
 
 
@@ -321,6 +358,9 @@ class _ScreenControl(UIControl):
     out at the console's own width (the ``COLUMNS`` variable, else the
     terminal's), a line could be wider than the window, which cut it: at 80
     columns with ``COLUMNS=200``, verify's SHA-256 lost its last 14 digits.
+    A line prompt_toolkit counts wider than the window is then split where the
+    window wraps it (:func:`_wrapped`, #154), so each line here is one line of
+    the window.
 
     Only what may be shown is laid out: of the rows, the newest that fill the
     window, and of the answers, the last lines that do. Every row takes a line
@@ -397,6 +437,35 @@ class _ScreenControl(UIControl):
 
         # With no line, the window reads line -1: an empty line is shown.
         return UIContent(get_line=line, line_count=max(len(lines), 1))
+
+
+class _InputLine(Window):
+    """The input line: the command being typed, one line, scrolled sideways
+    when it is wider than the window, so the cursor shows.
+
+    prompt_toolkit's window keeps its sideways scroll for as long as the
+    cursor shows, also once the window is wider: with ``lis`` typed, a window
+    narrowed to 2 columns and widened back to 80 showed ``s`` until Home was
+    pressed (#154). It now scrolls no more than the text and the cell after
+    it, the cursor's at its end, need past the window's width: a window wide
+    enough shows the text from its start, and a wider one more of a long text.
+    """
+
+    def __init__(self, buffer: Buffer) -> None:
+        super().__init__(
+            content=BufferControl(buffer=buffer), height=1, style="reverse"
+        )
+        self._buffer = buffer
+
+    def write_to_screen(
+        self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+    ) -> None:
+        needed = get_cwidth(self._buffer.document.current_line) + 1
+        overflow = max(0, needed - write_position.width)
+        self.horizontal_scroll = min(self.horizontal_scroll, overflow)
+        super().write_to_screen(
+            screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -939,11 +1008,7 @@ class InteractiveDashboard:
     def _build_layout(self) -> None:
         # Command input line at the bottom, bound to the CommandInterface's
         # Buffer so key bindings can read/edit it.
-        self._input_window = Window(
-            content=BufferControl(buffer=self.command.buffer),
-            height=1,
-            style="reverse",
-        )
+        self._input_window = _InputLine(self.command.buffer)
         # Accept-handler: pressing Enter submits the command.
         self.command.buffer.accept_handler = self._on_enter
         # Stack the render output above the input line.
@@ -961,9 +1026,10 @@ class InteractiveDashboard:
         """DynamicContainer callable: render current snapshot + feedback.
 
         Rich wraps the lines at the window's width; should prompt_toolkit
-        count a character's cells otherwise than Rich, the window wraps what
-        is left instead of cutting it (#141). In a window too short for all
-        of it, the parts give way in one order (#150, :func:`_giving_way`).
+        count a character's cells otherwise than Rich, the rest of the line
+        goes on the next, as the window would wrap it (#141), and is counted
+        (#154). In a window too short for all of it, the parts give way in one
+        order (#150, :func:`_giving_way`).
         """
         snapshot: AppSnapshot = self.state.snapshot
         screen = self._screen(snapshot)

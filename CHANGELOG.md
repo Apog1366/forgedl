@@ -663,6 +663,20 @@ is made.
   `download http://127.0.0.1:PORT/f/🇯🇵🇫🇷-in.bin` typed at 30 columns, Home then End
   showed `...-in.bin89`, 2 old cells past the text, and the cursor 2 cells after its
   end. Its flags are now written as the output area's are (#157).
+- The interactive app shows a row whose name has an emoji with a skin tone (👍🏽) on
+  one line, with its own text. prompt_toolkit counted a skin tone as 2 cells, where
+  Rich 15 and tmux 3.4 count it with its emoji: with a running download named
+  `👍🏽👍🏽👍🏽-ok-long-name.bin` at 80x24 in tmux 3.4, the row's ` KB/s` went alone
+  on the next line, and as the speed changed and after a resize its new text went 2
+  cells off per 👍🏽 and left old text. A skin tone now counts as it does to Rich (no
+  cell since Rich 15), and each cell past one is written at its own column, as past a
+  flag (#157).
+- The interactive app's `download -i FILE URL` adds nothing and says
+  `Error: Provide a URL or -i FILE, not both.`, as `forgedl download URL
+  --input-file FILE` refuses it. It added the file's URLs and dropped the URL without a
+  word: with `two.txt` holding 2 URLs, `download -i two.txt
+  http://127.0.0.1:PORT/f/t3.bin` answered `Added 2 download(s) from two.txt.` and
+  never added `t3.bin` (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

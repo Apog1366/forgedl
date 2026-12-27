@@ -988,6 +988,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   (`_anchored`): prompt_toolkit writes the escape with its cell when the cell
   changed. A terminal that draws a flag narrower leaves the rest of its cells blank;
   one that draws it wider loses the flag under the text after it, not that text.
+  The table of widths is not prompt_toolkit's API: in a release without it, or with
+  one that cannot be updated, the app changes nothing there, a flag takes the cells
+  prompt_toolkit counts, and `_anchored`, which counts as prompt_toolkit does, still
+  writes each cell past it at its own column.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

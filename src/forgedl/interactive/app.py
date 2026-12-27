@@ -218,10 +218,16 @@ def _count_flags_as_rich_does() -> None:
     windows lay text out by and its screen diff moves the cursor by
     (``get_cwidth``); a character it has not counted yet is counted by the
     wcwidth package. The regional indicators are put in it, counted as 1.
+
+    The table is not part of prompt_toolkit's API: in a release without it,
+    or with one that cannot be updated so, nothing is changed, and a flag
+    takes the cells prompt_toolkit counts. Each cell past it is still written
+    at its own column (:func:`_anchored`, which counts as prompt_toolkit does).
     """
-    prompt_toolkit.utils._CHAR_SIZES_CACHE.update(
-        dict.fromkeys(_REGIONAL_INDICATORS, 1)
-    )
+    table = getattr(prompt_toolkit.utils, "_CHAR_SIZES_CACHE", None)
+    update = getattr(table, "update", None)
+    if callable(update):
+        update(dict.fromkeys(_REGIONAL_INDICATORS, 1))
 
 
 # Before any window is drawn: prompt_toolkit keeps each character it drew,

@@ -19,14 +19,22 @@ from __future__ import annotations
 import asyncio
 import io
 import re
+from types import MappingProxyType
 
+import prompt_toolkit.layout.screen
+import prompt_toolkit.utils
 import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
-from forgedl.interactive.app import CommandExecutor, _anchored
+from forgedl.interactive.app import (
+    CommandExecutor,
+    _anchored,
+    _cells,
+    _count_flags_as_rich_does,
+)
 from forgedl.interactive.command_interface import ParsedCommand
 
 from .test_app_screen import (
@@ -299,3 +307,44 @@ class TestTheCellsPastAFlag:
         escapes = [text for style, text in _anchored(line) if "[" in style]
 
         assert escapes == ["\x1b[1G\x1b[2X", "\x1b[3G", "\x1b[5G", "\x1b[6G"]
+
+
+class TestWithoutPromptToolkitsTable:
+    """prompt_toolkit's table of widths is not its API. In a release without
+    it, or with one that cannot be updated, the app changes nothing there, and
+    each cell past a flag is still written at its own column, as prompt_toolkit
+    counts it."""
+
+    @pytest.fixture
+    def counted_by_wcwidth(self, monkeypatch):
+        """prompt_toolkit's window counting a regional indicator as 2 cells,
+        as the wcwidth package does, and any other character here as 1."""
+        monkeypatch.setattr(
+            prompt_toolkit.layout.screen,
+            "get_cwidth",
+            lambda char: 2 if char in REGIONAL_INDICATORS else 1,
+        )
+        _cells.cache_clear()
+        yield
+        _cells.cache_clear()
+
+    @pytest.mark.parametrize("table", ["absent", "read-only"])
+    def test_the_cells_past_a_flag_are_still_anchored(
+        self, monkeypatch, counted_by_wcwidth, table: str
+    ) -> None:
+        if table == "absent":
+            monkeypatch.delattr(prompt_toolkit.utils, "_CHAR_SIZES_CACHE")
+        else:
+            monkeypatch.setattr(
+                prompt_toolkit.utils, "_CHAR_SIZES_CACHE", MappingProxyType({})
+            )
+
+        _count_flags_as_rich_does()
+
+        assert _anchored([("", FLAG + "c")]) == [
+            ("[ZeroWidthEscape]", "\x1b[1G\x1b[4X"),
+            ("", FLAG[0]),
+            ("", FLAG[1]),
+            ("[ZeroWidthEscape]", "\x1b[5G"),
+            ("", "c"),
+        ]

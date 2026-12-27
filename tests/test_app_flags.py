@@ -534,37 +534,51 @@ class TestASkinTone:
 
     @pytest.mark.parametrize("tone", range(0x1F3FB, 0x1F400))
     def test_a_skin_tone_counts_as_to_rich(self, tone: int) -> None:
+        """No cell since Rich 15, so 👍🏽 is 2; Rich 13 counts 2, so 4."""
         toned = THUMB[0] + chr(tone)
 
-        assert _cells(chr(tone)) == cell_len(chr(tone)) == 0
-        assert Char(toned).width == cell_len(toned) == 2
+        assert _cells(chr(tone)) == cell_len(chr(tone))
+        assert Char(toned).width == cell_len(toned)
 
     @pytest.mark.parametrize("tone", [4, "tmux"])
     async def test_its_row_shows_its_own_text(self, tone: int | str) -> None:
-        """On tmux 3.4, and on a terminal that draws a skin tone in 2 cells of
-        its own, which loses it under the text after it, not that text."""
+        """The row takes one line, and the terminal shows it as the app drew
+        it, on tmux 3.4 and on a terminal that draws a skin tone in 2 cells of
+        its own. Where a terminal draws a skin tone in other cells than Rich
+        counts, its text is the same: tmux 3.4, which joins it into its emoji,
+        leaves the 2 cells Rich 13 counts blank, and the other terminal loses
+        one Rich 15 counts as no cell under the text after it."""
         terminal = _Tmux(80, 24) if tone == "tmux" else _Vt(80, 24, 2, tone)
         played = _Played(terminal)
+        frames = []
         async with played.running([_thumbs(132, 12.3 * 1024)]):
-            slow = await played.until(lambda drawn: "Downloads: 1" in drawn)
+
+            async def frame(predicate) -> None:
+                frames.append((await played.until(predicate), played.drawn()))
+
+            await frame(lambda drawn: "Downloads: 1" in drawn)
             faster = _thumbs(457, 1023.9 * 1024)
             played.dashboard.state.publish(AppSnapshot(downloads=(faster,)))
-            fast = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+            await frame(lambda drawn: "1023.9 KB/s" in drawn[3])
             played.resize(100)
-            wide = await played.until(lambda drawn: THUMBS in drawn[3])
+            await frame(lambda drawn: THUMBS in drawn[3])
             played.resize(80)
-            narrow = await played.until(lambda drawn: THUMBS not in drawn[3])
+            await frame(lambda drawn: THUMBS not in drawn[3])
 
-        cut = "  #1    " + THUMB * 3 + "-ok-long-name… downloading "
-        rows = [
-            cut + "##------------------  13.2% 12.3 KB/s",
-            cut + "#########-----------  45.7% 1023.9 KB/s",
-            f"  #1    {THUMBS} downloading #########-----------  45.7% 1023.9 KB/s",
-            cut + "#########-----------  45.7% 1023.9 KB/s",
-        ]
-        drawn = THUMB if tone == "tmux" else THUMB[0]
-        for lines, shown in zip([slow, fast, wide, narrow], rows, strict=True):
-            assert lines[3:5] == [shown.replace(THUMB, drawn), "Downloads: 1"]
+        ends = ["##------------------  13.2% 12.3 KB/s"] + [
+            "#########-----------  45.7% 1023.9 KB/s"
+        ] * 3
+        counted = cell_len(TONE)
+        drawn_in = 0 if tone == "tmux" else 2
+        for (lines, drawn), end in zip(frames, ends, strict=True):
+            assert drawn[3].startswith("  #1    " + THUMB * 3 + "-ok-")
+            assert drawn[3].endswith(" downloading " + end)
+            assert drawn[4] == lines[4] == "Downloads: 1"
+            if counted == drawn_in:
+                assert lines[3] == drawn[3]
+            else:
+                shown = drawn[3] if tone == "tmux" else drawn[3].replace(TONE, "")
+                assert "".join(lines[3].split()) == "".join(shown.split())
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:
@@ -676,19 +690,29 @@ class TestTheCellsPastAFlag:
         assert followed[3].style.split()[-1] == _tag(followed[1])
 
     def test_each_cell_from_the_first_skin_tone_on(self) -> None:
-        """A 👍🏽 is one character of the screen, in 2 cells, written whole
-        after its cells are erased, and with the cell after it."""
-        cells, escapes = _laid([("", "a" + THUMB + "b")], 5)
+        """The cell with the skin tone is written whole after its cells are
+        erased, and with the cell after it. Since Rich 15, which counts a skin
+        tone as no cell, a 👍🏽 is one character of the screen in 2 cells; with
+        Rich 13's count, 2, the skin tone is a character of its own after the
+        thumbs up."""
+        cells, escapes = _laid([("", "a" + THUMB + "b")], 7)
 
-        assert [(cell.char, cell.width) for cell in cells] == [
-            ("a", 1),
-            (THUMB, 2),
-            ("", 0),
-            ("b", 1),
-            (" ", 1),
-        ]
-        assert escapes == {1: "\x1b[2G\x1b[2X\x1b[2G", 3: "\x1b[4G", 4: "\x1b[5G"}
-        assert _tag(cells[1]) == _tag(cells[3])
+        chars = [(cell.char, cell.width) for cell in cells]
+        if cell_len(TONE) == 0:
+            assert chars == [("a", 1), (THUMB, 2), ("", 0), ("b", 1)] + [(" ", 1)] * 3
+            assert escapes == {
+                1: "\x1b[2G\x1b[2X\x1b[2G",
+                **{x: f"\x1b[{x + 1}G" for x in range(3, 7)},
+            }
+            assert _tag(cells[1]) == _tag(cells[3])
+        else:
+            thumbs_up, tone = THUMB
+            assert chars == [("a", 1), (thumbs_up, 2), ("", 0), (tone, 2), ("", 0)] + [
+                ("b", 1),
+                (" ", 1),
+            ]
+            assert escapes == {3: "\x1b[4G\x1b[2X\x1b[4G", 5: "\x1b[6G", 6: "\x1b[7G"}
+            assert _tag(cells[3]) == _tag(cells[5])
 
     def test_a_wide_character_and_one_of_no_cell(self) -> None:
         """A CJK character takes 2 cells; an accent that combines takes none

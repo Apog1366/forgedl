@@ -396,7 +396,7 @@ class TestTheNameColumnGivesWay:
         lines = _window(_running(thumbs, speed=1023.9 * 1024), columns=columns)
         rows = self._rows(lines)
         assert len(rows) == 1
-        assert rows[0].startswith("  #1    " + thumbs[:6] + "-ok")
+        assert rows[0].startswith("  #1    " + thumbs[:2])
         assert rows[0].endswith(" 1023.9 KB/s")
 
     def test_the_columns_stay_as_the_speed_changes(self) -> None:

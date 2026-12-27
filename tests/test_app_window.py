@@ -178,13 +178,16 @@ class TestTheLinesAsTheWindowCountsThem:
             TECHNOLOGIST * 10,
         ]
 
-    def test_a_line_of_skin_tones_is_one_line(self) -> None:
-        """30 thumbs up with a skin tone: 60 cells to Rich 15 and, since
-        #157, to prompt_toolkit."""
-        thumbs = "\U0001f44d\U0001f3fd" * 30
-        lines = _lines(Console(), Text(thumbs), 80)
+    def test_a_line_of_skin_tones_is_split_only_by_rich(self) -> None:
+        """30 thumbs up with a skin tone: since #157 prompt_toolkit counts a
+        skin tone as Rich does, so the window wraps no line Rich laid out: 60
+        cells and one line to Rich 15, 120 cells and two lines to Rich 13."""
+        console, content = Console(), Text("\U0001f44d\U0001f3fd" * 30)
 
-        assert list(map(fragment_list_to_text, lines)) == [thumbs]
+        lines = _lines(console, content, 80)
+
+        laid = fragment_list_to_text(_text_to_fragments(console, content, 80))
+        assert list(map(fragment_list_to_text, lines)) == laid.splitlines()
 
     def test_a_line_of_flags_is_one_line(self) -> None:
         """30 flags: 60 cells to Rich and, since #157, to prompt_toolkit."""

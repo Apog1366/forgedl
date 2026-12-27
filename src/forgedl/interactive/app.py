@@ -224,12 +224,12 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # last flag to its first (_anchor_flags): none is written beside another.
 #
 # A skin tone (🏽, an emoji modifier) after an emoji makes one character of
-# them, 👍🏽. Rich counts a skin tone as no cell, prompt_toolkit as 2, so a
+# them, 👍🏽. Rich 15 counts a skin tone as no cell, prompt_toolkit as 2, so a
 # 👍🏽 was 4 cells to prompt_toolkit, 2 to Rich and tmux 3.4: with a running
 # download named 👍🏽👍🏽👍🏽-ok-long-name.bin at 80x24, its row's speed went
 # alone on the next line, and its new text went 2 cells off per 👍🏽. So
-# prompt_toolkit counts a skin tone as Rich does too, and each cell past one
-# is written at its own column, as past a flag.
+# prompt_toolkit counts a skin tone as Rich does too (Rich 13 counts 2), and
+# each cell past one is written at its own column, as past a flag.
 
 # The 26 regional indicators, A to Z.
 _REGIONAL_INDICATORS = frozenset(map(chr, range(0x1F1E6, 0x1F200)))
@@ -240,14 +240,15 @@ _SKIN_TONES = frozenset(map(chr, range(0x1F3FB, 0x1F400)))
 
 def _count_as_rich_does() -> None:
     """Make prompt_toolkit count a regional indicator as 1 cell, a flag as 2,
-    and a skin tone as none, so 👍🏽 is 2.
+    and a skin tone as Rich does: as none since Rich 15, so 👍🏽 is 2.
 
     prompt_toolkit keeps each character's cells in one table, which its
     windows lay text out by and its screen diff moves the cursor by
     (``get_cwidth``); a character it has not counted yet is counted by the
     wcwidth package. The regional indicators and skin tones are put in it, as
     Rich counts them. A character of no cell is merged into the one before
-    it, as a skin tone goes with its emoji.
+    it, as a skin tone goes with its emoji. Rich 13 counts a skin tone as 2
+    cells, as the wcwidth package does, which then stays.
 
     The table is not part of prompt_toolkit's API: in a release without it,
     or with one that cannot be updated so, nothing is changed, and a flag or
@@ -259,7 +260,7 @@ def _count_as_rich_does() -> None:
     update = getattr(table, "update", None)
     if callable(update):
         update(dict.fromkeys(_REGIONAL_INDICATORS, 1))
-        update(dict.fromkeys(_SKIN_TONES, 0))
+        update({tone: cell_len(tone) for tone in _SKIN_TONES})
 
 
 # Before any window is drawn: prompt_toolkit keeps each character it drew,

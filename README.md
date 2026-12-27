@@ -99,7 +99,8 @@ relative `-o` path resolved there; an absolute `-o` path is used as given. One t
 starts with `~/` names your home folder and `~user/` that user's, as in the shell;
 any other `~` name, as `~tmp.bin`, is a file in the app's folder. `-i` or `-o` with
 nothing after it, or an option `download` does not take, as `-w`, adds nothing and
-says which.
+says which. `-i FILE` takes no URL beside it: `download -i FILE URL` adds nothing and
+says to give one or the other, as `forgedl download` does.
 
 ### The commands
 

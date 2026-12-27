@@ -1069,7 +1069,10 @@ The app's commands are those of [README.md](README.md#the-interactive-app):
 `q`). Its `download` sends nothing when `-i` or `-o` has nothing after it, or when
 it is given an option it does not take, and its answer names the option (#157);
 text read as a path (`-urls.txt`, `is_file_input`) is not an option, and what
-follows `-i` or `-o` is its value. Its `flush` only counts the records a flush would
+follows `-i` or `-o` is its value. Given `-i FILE` and a URL or a path beside it, it
+sends nothing and answers `Error: Provide a URL or -i FILE, not both.`, as the CLI's
+`download` refuses a URL with `--input-file` (#157): it added the file's URLs and
+dropped the URL without a word. Its `flush` only counts the records a flush would
 delete; it deletes none.
 It counts the list `forgedl flush` deletes, from the API's `flushable`.
 

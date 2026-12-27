@@ -670,6 +670,12 @@ is made.
   on the next line, and as the speed changed and after a resize its new text went 2
   cells off per 👍🏽 and left old text. A skin tone now counts no cell, as to Rich, and
   each cell past one is written at its own column, as past a flag (#157).
+- The interactive app's `download -i FILE URL` adds nothing and says
+  `Error: Provide a URL or -i FILE, not both.`, as `forgedl download URL
+  --input-file FILE` refuses it. It added the file's URLs and dropped the URL without a
+  word: with `two.txt` holding 2 URLs, `download -i two.txt
+  http://127.0.0.1:PORT/f/t3.bin` answered `Added 2 download(s) from two.txt.` and
+  never added `t3.bin` (#157).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

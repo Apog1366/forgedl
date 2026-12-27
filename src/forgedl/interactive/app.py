@@ -791,10 +791,14 @@ class CommandExecutor(CommandExecutorProtocol):
         ``-i FILE`` (``--input``) names a file of URLs and ``-o PATH``
         (``--output``) where to save. Either with nothing after it, or another
         option, sends nothing and says so, naming it (#157): each was sent to
-        the service as a URL, which refused it as not HTTP or HTTPS.
+        the service as a URL, which refused it as not HTTP or HTTPS. ``-i
+        FILE`` with a URL, or a path, sends nothing either, as the CLI's
+        download refuses a URL with ``--input-file`` (#157): only the file's
+        URLs were added, and the URL was dropped without a word.
         """
         args = list(parsed.args)
         input_file = None
+        input_option = "-i"
         output = None
         positional = []
         i = 0
@@ -808,7 +812,7 @@ class CommandExecutor(CommandExecutorProtocol):
                         "red",
                     )
                 if a in ("-i", "--input"):
-                    input_file = args[i + 1]
+                    input_file, input_option = args[i + 1], a
                 else:
                     output = args[i + 1]
                 i += 2
@@ -822,6 +826,11 @@ class CommandExecutor(CommandExecutorProtocol):
                 )
             positional.append(a)
             i += 1
+        if input_file and positional:
+            return _text_rich(
+                f"[red]Error:[/] Provide a URL or {input_option} FILE, not both.",
+                "red",
+            )
 
         # A file of URLs: -i's, or each argument that is a path, not a URL
         # (is_file_input). Every file is read before any download is sent.

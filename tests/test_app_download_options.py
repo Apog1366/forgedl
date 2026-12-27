@@ -4,7 +4,8 @@
 not take (``download -x URL``), sent the option itself to the service as a URL:
 the answer was ``Added 0 download(s).`` (1 with the URL) and ``Error: Invalid
 URL: only HTTP and HTTPS URLs are supported``, naming neither the option nor
-what was missing. Such a command now sends nothing and says what is wrong.
+what was missing. Such a command now sends nothing and says what is wrong, as
+does ``download -i FILE URL``, which added the file's URLs and dropped URL.
 
 The commands are typed as the app reads them (``CommandInterface.parse``) and
 their answers drawn as its output area shows them. The service is a stand-in
@@ -120,6 +121,50 @@ class TestAnOptionDownloadDoesNotTake:
     async def test_it_is_shown_as_typed(self, typed) -> None:
         """Typed text in an answer is escaped (#48)."""
         assert await typed(f"download -[bold]x {URL}") == [UNKNOWN.format("-[bold]x")]
+
+
+BOTH = "Error: Provide a URL or {} FILE, not both."
+T3 = "http://127.0.0.1:9/t3.bin"
+
+
+class TestAFileOfURLsAndAURL:
+    """Line 7 of the QA digest: ``download -i two.txt URL``, two.txt holding 2
+    URLs, answered 'Added 2 download(s) from two.txt.' and never added URL,
+    where the CLI refuses a URL with --input-file: 'Provide a URL or
+    --input-file, not both.'"""
+
+    @pytest.fixture(autouse=True)
+    def two_txt(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path("two.txt").write_text(
+            "http://127.0.0.1:9/t1.bin\nhttp://127.0.0.1:9/t2.bin\n"
+        )
+
+    async def test_the_issues_way_to_see_it(self, typed, service) -> None:
+        assert await typed(f"download -i two.txt {T3}") == [BOTH.format("-i")]
+        assert service.added == []
+
+    @pytest.mark.parametrize(
+        ("text", "option"),
+        [
+            (f"download {T3} -i two.txt", "-i"),
+            (f"download --input two.txt {T3}", "--input"),
+            (f"download -o out.bin -i two.txt {T3}", "-i"),
+            ("download -i two.txt two.txt", "-i"),  # a path in the URL's place
+        ],
+    )
+    async def test_nothing_is_sent(self, typed, service, text: str, option: str) -> None:
+        assert await typed(text) == [BOTH.format(option)]
+        assert service.added == []
+
+    async def test_the_file_alone_still_works(self, typed, service) -> None:
+        assert await typed("download -i two.txt") == [
+            "Added 2 download(s) from two.txt."
+        ]
+        assert [a["url"].rsplit("/", 1)[1] for a in service.added] == [
+            "t1.bin",
+            "t2.bin",
+        ]
 
 
 class TestTheOptionsStillWork:

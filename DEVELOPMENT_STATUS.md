@@ -227,6 +227,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   no scheme, is not read as a path: the service's refusal is shown (#141).
 - Its `download -i` or `download -o` with nothing after it, and an option `download`
   does not take (`download -x URL`), add nothing and name the option (#157).
+  `download -i FILE URL` adds nothing and says to give a URL or `-i FILE`, not both,
+  as the CLI does (#157).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a

@@ -620,5 +620,14 @@ is made.
   `download $'http://host/f/in\ttab.bin'` fetched `/f/intab.bin` and `info` showed
   the tab, and a line break in the port made `info`'s URL span two lines. A download
   recorded before this with one fails at once with the same text (#155).
+- The interactive app shows each download's own row when names have flags (🇯🇵).
+  prompt_toolkit counted a flag as 4 cells, where Rich and the C library count 2, and
+  redrew only the cells that changed, so past a flag the terminal's cursor was
+  elsewhere: with 22 downloads named `🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-NN.bin` at 80x24 in
+  tmux 3.4, after `verify 1` row #16 read `trip-14.bin` and a bar read `6###`, and
+  after `info 2` row #22 read `trip-14.bin`. prompt_toolkit now counts a flag as 2
+  cells, and each cell past a flag is written at its own column, so a terminal that
+  draws flags in other cells (tmux 3.4 draws 6 in a row in 6) shows no other row's
+  text (#157).
 
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

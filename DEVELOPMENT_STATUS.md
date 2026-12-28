@@ -233,7 +233,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   others (👨‍💻 🏳️‍🌈) and a keycap (1️⃣) (#169). Left, Right, Backspace and Delete take
   an emoji with its skin tone, what a zero-width joiner joins to it or its keycap mark
   as one character, so a letter typed after Left never goes between ☝ and its skin
-  tone, and Backspace after ☝🏽 deletes it whole (#169).
+  tone, and Backspace after ☝🏽 deletes it whole (#169). A letter a zero-width joiner
+  joins after a virama in Indic text, as क्‍ष, shows whole there, in the rows and in
+  `info`, and Left and Right step over it with its signs as one character (#171).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

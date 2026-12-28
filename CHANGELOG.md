@@ -737,6 +737,12 @@ is made.
   right after ☝🏽 deleted its skin tone only and left the cursor 1 cell right. A count
   before one of them (Esc 3 Left) takes so many characters, and a negative one (Esc -
   Left) goes the other way, as prompt_toolkit's own keys do (#169).
+- The interactive app shows the letter a zero-width joiner joins after a virama in
+  Indic text, as in क्‍ष, ශ්‍රී and ന്‍x. With Rich 15, `download -o 'क्‍ष-hindi.bin'`
+  showed `क्-hindi.bin` in its row and in `info`, and `info क्‍ष-ශ්‍රී-end` typed showed
+  `info क्-ශ්ී-end`. A printable ASCII character after the joiner, as the x of ന്‍x,
+  takes a cell of its own, as tmux 3.4 draws it. Left and Right now step over such a
+  letter, with its signs, as one character (#171).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

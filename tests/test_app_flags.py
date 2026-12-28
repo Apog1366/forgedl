@@ -53,10 +53,12 @@ from forgedl.interactive.app import (
     _count_as_rich_does,
     _fit,
     _FlagWindow,
+    _left_of,
     _lines,
     _MarkSeconds,
     _name_column,
     _PadEmoji,
+    _right_of,
     _seconds,
     _widened_text,
 )
@@ -1263,6 +1265,78 @@ class TestAKeycap:
             ([_EMOJI_SECOND], " "),
             ([], "b"),
         ]
+
+
+LEFT, RIGHT, BACKSPACE, DELETE = "\x1b[D", "\x1b[C", "\x7f", "\x1b[3~"
+
+
+class TestTheCursorStepsOverAnEmoji:
+    """Line 4 of #169's QA digest: Left stepped into ☝🏽 one code point at a
+    time. At 80x24 in tmux 3.4, ``abc☝🏽defghi`` typed, Left 7 times and Z
+    typed read ``abc☝Zd fghi`` until a resize: Z went between ☝ and its skin
+    tone, which tmux 3.4 draws in 2 cells of its own after a letter. Backspace
+    right after ☝🏽 deleted its skin tone only, and left the cursor 1 cell
+    right: ☝ alone is 2 cells to tmux 3.4, 1 to the app."""
+
+    async def test_the_issues_way_to_see_it(self) -> None:
+        """Left 7 times goes before ☝🏽, so Z goes there. Rich 13 counts ☝🏽 as
+        3 cells: tmux 3.4 leaves the last blank."""
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text("abc" + POINTING + "defghi")
+            await played.until(lambda drawn: drawn[-1].endswith("defghi"))
+            played.pipe.send_text(LEFT * 7 + "Z")
+            typed = await played.until(lambda drawn: "Z" in drawn[-1])
+            typed_at = played.terminal.x
+
+        blank = " " * (_toned_cells() - 2)
+        assert buffer.text == "abcZ" + POINTING + "defghi"
+        assert typed[-1] == "abcZ" + POINTING + blank + "defghi"
+        assert typed_at == 4
+
+    @pytest.mark.parametrize(
+        ("keys", "text", "at"),
+        [
+            (BACKSPACE, "abc", 3),
+            (LEFT * 3 + BACKSPACE, "abcdef", 3),
+            (LEFT * 4 + DELETE, "abcdef", 3),
+            ("\x1b[H" + RIGHT * 4 + "Z", "abc" + POINTING + "Zdef", None),  # Home
+        ],
+        ids=["backspace after it", "backspace before d", "delete", "right"],
+    )
+    async def test_backspace_delete_and_right(
+        self, keys: str, text: str, at: int | None
+    ) -> None:
+        """In ``abc☝🏽``, or ``abc☝🏽def``, each takes ☝🏽 whole."""
+        typed = "abc" + POINTING + ("" if keys == BACKSPACE else "def")
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text == text)
+            shown = await played.until(lambda drawn: drawn[-1] == text)
+            shown_at = played.terminal.x
+
+        blank = " " * (_toned_cells() - 2)
+        assert shown[-1] == text.replace(POINTING, POINTING + blank)
+        if at is not None:
+            assert shown_at == at
+
+    def test_each_emoji_is_one_character(self) -> None:
+        """With its skin tone, what a ZWJ joins to it, or its keycap mark; a
+        cursor between them goes to its start or its end."""
+        text = "a" + POINTING + "b" + TECHNOLOGIST + "c" + KEYCAPS["1"]
+        starts = [0, 1, 3, 4, 7, 8, 11]
+
+        assert [_left_of(text, i) for i in starts] == [0, 0, 1, 3, 4, 7, 8]
+        assert [_right_of(text, i) for i in starts] == [1, 3, 4, 7, 8, 11, 11]
+        assert (_left_of(text, 2), _right_of(text, 2)) == (1, 3)
+        assert (_left_of(text, 11, 2), _right_of(text, 0, 3)) == (7, 4)
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

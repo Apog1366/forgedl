@@ -230,7 +230,10 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   and so do the flags after one its sideways scroll cuts (#157). An emoji Unicode
   counts as 1 cell shows with its skin tone (☝🏽), as in the output area, and so does
   an emoji with a variation selector 16 (❤️) (#167), one a zero-width joiner makes of
-  others (👨‍💻 🏳️‍🌈) and a keycap (1️⃣) (#169).
+  others (👨‍💻 🏳️‍🌈) and a keycap (1️⃣) (#169). Left, Right, Backspace and Delete take
+  an emoji with its skin tone, what a zero-width joiner joins to it or its keycap mark
+  as one character, so a letter typed after Left never goes between ☝ and its skin
+  tone, and Backspace after ☝🏽 deletes it whole (#169).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

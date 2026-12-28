@@ -609,6 +609,26 @@ class _PadEmoji(Processor):
         )
 
 
+def _starts(text: str) -> list[int]:
+    """Where each character of ``text`` starts, an emoji with what goes with
+    it one character (:data:`_EMOJI`), and where the text ends."""
+    return [found.start() for found in _EMOJI.finditer(text)] + [len(text)]
+
+
+def _left_of(text: str, i: int, count: int = 1) -> int:
+    """Where the cursor at ``i`` in ``text`` goes ``count`` characters left:
+    before an emoji with its skin tone, as ☝🏽, not between them (#169)."""
+    starts = _starts(text)
+    return starts[max(0, bisect_left(starts, i) - count)]
+
+
+def _right_of(text: str, i: int, count: int = 1) -> int:
+    """Where the cursor at ``i`` in ``text`` goes ``count`` characters right:
+    after an emoji with what goes with it (#169)."""
+    starts = _starts(text)
+    return starts[min(len(starts) - 1, bisect_right(starts, i) + count - 1)]
+
+
 def _moved(places: list[int], i: int) -> int:
     """Where ``i`` goes by ``places``, the place of each index from 0 on; an
     index past them goes as far past the last place."""
@@ -1728,6 +1748,37 @@ class InteractiveDashboard:
         @kb.add("down")
         def _(event):
             self.command.history_next()
+
+        # Left, Right, Backspace and Delete take an emoji with what goes with
+        # it as one character (_left_of, _right_of). One code point at a time,
+        # Left stepped into ☝🏽, a letter typed there left the skin tone after
+        # it, which tmux 3.4 draws in 2 cells of its own, and Backspace after
+        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169).
+        @kb.add("left")
+        def _(event):
+            buffer = event.current_buffer
+            buffer.cursor_position = _left_of(
+                buffer.text, buffer.cursor_position, event.arg
+            )
+
+        @kb.add("right")
+        def _(event):
+            buffer = event.current_buffer
+            buffer.cursor_position = _right_of(
+                buffer.text, buffer.cursor_position, event.arg
+            )
+
+        @kb.add("backspace")
+        def _(event):
+            buffer = event.current_buffer
+            start = _left_of(buffer.text, buffer.cursor_position, event.arg)
+            buffer.delete_before_cursor(buffer.cursor_position - start)
+
+        @kb.add("delete")
+        def _(event):
+            buffer = event.current_buffer
+            end = _right_of(buffer.text, buffer.cursor_position, event.arg)
+            buffer.delete(end - buffer.cursor_position)
 
         @kb.add("tab")
         def _(event):

@@ -955,7 +955,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   Up and Down put a command from the history in the prompt with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
-  prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C), and its one
+  prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C; Left, Right,
+  Backspace and Delete, which take an emoji with its skin tone, what a ZWJ joins to it
+  or its keycap mark as one character, `_left_of` and `_right_of`, by `_EMOJI`: one
+  code point at a time, Left stepped into ☝🏽, and a letter typed there left a skin
+  tone that tmux 3.4 draws in 2 cells of its own after it, #169), and its one
   renderer. Each row is a download's id, file name, status, a 20-cell bar, its
   percentage and, while it is downloading, its speed. With no size known
   (`total_bytes` is None), whatever its status, the bar is blank and the percentage

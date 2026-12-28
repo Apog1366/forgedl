@@ -730,6 +730,11 @@ is made.
 - The interactive app shows a keycap (1️⃣ #️⃣ *️⃣) in a name or the input line with
   its mark. The app wrote `1️` in 2 cells and never sent the keycap mark (U+20E3), so
   a terminal that draws keycaps showed a bare digit (#169).
+- The interactive app's Left, Right, Backspace and Delete take an emoji with its skin
+  tone, what a zero-width joiner joins to it or its keycap mark as one character. Left
+  stepped into ☝🏽 one code point at a time: at 80x24 in tmux 3.4, `abc☝🏽defghi`
+  typed, Left 7 times and Z typed read `abc☝Zd fghi` until a resize, and Backspace
+  right after ☝🏽 deleted its skin tone only and left the cursor 1 cell right (#169).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

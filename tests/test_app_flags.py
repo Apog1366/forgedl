@@ -1386,9 +1386,10 @@ class TestTheCursorStepsOverAnEmoji:
             await _until(lambda: buffer.text == typed)
             played.pipe.send_text(keys)
             await _until(lambda: buffer.text == text)
-            blank = " " * (_toned_cells() - 2)
-            shown = text.replace(POINTING, POINTING + blank)
-            await played.until(lambda drawn: drawn[-1] == shown)
+            shown = await played.until(lambda drawn: drawn[-1] == text)
+
+        blank = " " * (_toned_cells() - 2)
+        assert shown[-1] == text.replace(POINTING, POINTING + blank)
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

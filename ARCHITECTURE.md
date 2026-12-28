@@ -960,9 +960,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   or its keycap mark as one character, `_left_of` and `_right_of`, by `_characters`,
   which takes a letter's signs of no cell with it too (#171): one
   code point at a time, Left stepped into ☝🏽, and a letter typed there left a skin
-  tone that tmux 3.4 draws in 2 cells of its own after it, #169), and its one
-  renderer. Each row is a download's id, file name, status, a 20-cell bar, its
-  percentage and, while it is downloading, its speed. With no size known
+  tone that tmux 3.4 draws in 2 cells of its own after it, #169; and their Emacs
+  keys Ctrl+B, Ctrl+F and Ctrl+D, bound to the same, as prompt_toolkit's own stepped
+  one code point and brought that back, #171), and its one renderer. Each row is a
+  download's id, file name, status, a 20-cell bar, its percentage and, while it is
+  downloading, its speed. With no size known
   (`total_bytes` is None), whatever its status, the bar is blank and the percentage
   reads `?%` (`_progress_pct` gives None); a running one had 99.0%, a full bar, also
   with no byte in (#169). A file of 0 bytes is all in, at 100%. The file names take

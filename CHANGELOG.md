@@ -714,6 +714,29 @@ is made.
   `🇯🇵❤️tokyo.bin` and `🏋🏽♀️-lift.bin` read `👍🏽❤️ ove.bin`, `🇯🇵❤️ okyo.bin`
   and `🏋🏽♀️ lift.bin`. Such an emoji now takes 2 cells, also in the input line; with
   Rich 13, which counts it as 1 cell, it still takes 1 (#167).
+- The interactive app shows the row of a download named with an emoji that a
+  zero-width joiner makes on an emoji of 2 cells or joined to one (👨‍💻 🏳️‍🌈 ❤️‍🔥 👨‍👩‍👧),
+  as `download -o` keeps it, with its own percentage and speed. Rich 15 and tmux 3.4
+  count such an emoji as 2 cells, and the app counted each emoji in it, 3 to 6 cells:
+  at 80x24 in tmux 3.4 its row showed old digits, as `71.4%39177 0B/s`. It now takes
+  the 2 cells Rich counts, also in the input line, and the text after it is written at
+  its own columns, so a family of four (👨‍👩‍👧‍👦), which tmux 3.4 draws in 4 cells, lines
+  up too (#169).
+- The interactive app shows a download whose size is not known with a blank bar and
+  `?%`. A running one showed a full bar and 99.0%, also with no byte in yet: the 4th
+  of 4 slow downloads, waiting with 0 bytes, read `downloading ###################-
+  99.0%`. A file of 0 bytes now shows 100%, as `download`'s watch does, where a
+  running one showed 99.0% and a stopped one 0.0% (#169).
+- The interactive app shows a keycap (1️⃣ #️⃣ *️⃣) in a name or the input line with
+  its mark. The app wrote `1️` in 2 cells and never sent the keycap mark (U+20E3), so
+  a terminal that draws keycaps showed a bare digit (#169).
+- The interactive app's Left, Right, Backspace and Delete take an emoji with its skin
+  tone, what a zero-width joiner joins to it or its keycap mark as one character. Left
+  stepped into ☝🏽 one code point at a time: at 80x24 in tmux 3.4, `abc☝🏽defghi`
+  typed, Left 7 times and Z typed read `abc☝Zd fghi` until a resize, and Backspace
+  right after ☝🏽 deleted its skin tone only and left the cursor 1 cell right. A count
+  before one of them (Esc 3 Left) takes so many characters, and a negative one (Esc -
+  Left) goes the other way, as prompt_toolkit's own keys do (#169).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

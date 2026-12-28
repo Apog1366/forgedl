@@ -149,6 +149,52 @@ class TestBar:
         assert _bar(text) == (20, 0)
 
 
+# The bar, blank, then the percentage of a download whose size is not known.
+UNKNOWN = " " + "-" * PROGRESS_BAR_WIDTH + "     ?%"
+
+
+class TestAnUnknownSize:
+    """Line 2 of #169's QA digest: 4 slow downloads started one by one, the
+    4th waiting with no byte in and no size known (``info 4``: Total:
+    Unknown). Its row read ``downloading ###################- 99.0%``: the
+    app gave 99.0% to any running download with no size."""
+
+    def test_the_issues_way_to_see_it(self, row) -> None:
+        """No byte in, no size, no speed: a blank bar, and ?% for its
+        percentage, in the same 6 cells."""
+        text = row(_view(downloaded=0, total=None))
+
+        assert text.endswith(" downloading " + UNKNOWN[1:])
+        assert "99.0%" not in text
+        assert "#" not in text.split("downloading")[1]
+
+    @pytest.mark.parametrize("status", list(DownloadStatus))
+    def test_with_bytes_in_and_in_any_status(self, row, status) -> None:
+        """A download in one stream with no size given has its bytes in and
+        none of a total; so has one paused or failed. Only a running one
+        shows its speed."""
+        text = row(_view(status=status.value, downloaded=150, total=None, speed=2048))
+
+        speed = " 2.0 KB/s" if status is DownloadStatus.DOWNLOADING else ""
+        assert text.endswith(UNKNOWN + speed)
+
+    def test_its_columns_line_up_with_a_known_sizes(self) -> None:
+        unknown = _view(downloaded=0, total=None)
+        rows = _rows(unknown, _view(downloaded=100, download_id=2))
+
+        assert [len(text) for text in rows] == [len(rows[1])] * 2
+        assert rows[0].index("?%") == rows[1].index("%") - 1
+
+    @pytest.mark.parametrize("status", ["downloading", "completed"])
+    def test_a_file_of_0_bytes_is_all_in(self, row, status: str) -> None:
+        """Its size is known: all of its 0 bytes are in, as ``download``'s
+        watch shows it (#90). A running one had 99.0%, a stopped one 0.0%."""
+        text = row(_view(status=status, downloaded=0, total=0))
+
+        assert "100.0%" in text
+        assert _bar(text) == (PROGRESS_BAR_WIDTH, 0)
+
+
 class TestSpeed:
     @pytest.mark.parametrize("status", list(DownloadStatus))
     def test_only_a_downloading_download_shows_its_speed(

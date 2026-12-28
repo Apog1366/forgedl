@@ -955,10 +955,17 @@ loop, prompt_toolkit's, and starts no thread beside it:
   Up and Down put a command from the history in the prompt with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
-  prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C), and its one
+  prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C; Left, Right,
+  Backspace and Delete, which take an emoji with its skin tone, what a ZWJ joins to it
+  or its keycap mark as one character, `_left_of` and `_right_of`, by `_EMOJI`: one
+  code point at a time, Left stepped into ☝🏽, and a letter typed there left a skin
+  tone that tmux 3.4 draws in 2 cells of its own after it, #169), and its one
   renderer. Each row is a download's id, file name, status, a 20-cell bar, its
-  percentage and, while it is downloading, its speed. The file names take one
-  column, as wide as the longest name shown and at most 30 cells (`_name_column`); a
+  percentage and, while it is downloading, its speed. With no size known
+  (`total_bytes` is None), whatever its status, the bar is blank and the percentage
+  reads `?%` (`_progress_pct` gives None); a running one had 99.0%, a full bar, also
+  with no byte in (#169). A file of 0 bytes is all in, at 100%. The file names take
+  one column, as wide as the longest name shown and at most 30 cells (`_name_column`); a
   name is padded to it or cut with an ellipsis (a wide character counts two), so the
   columns after it line up in every row (#117) and short names leave room for the
   speed in an 80-column terminal (#121). The rows are made for the window's width
@@ -977,9 +984,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   its window (`_ScreenControl`), not at the console's (`COLUMNS`, else the
   terminal's), so a line wider than the window goes on to the next one; a word too
   long for a line, as a path or a SHA-256, is broken at its edge. Should
-  prompt_toolkit count a text's cells otherwise than Rich, as a woman technologist
-  (👩‍💻, a woman and a laptop joined by a zero-width joiner), 4 cells to prompt_toolkit
-  and 2 to Rich 15, the rest of the line goes on the next, so none is cut (#141). It is split there, where the window would
+  prompt_toolkit count a text's cells otherwise than Rich, as a control character,
+  which it shows as `^A`, 2 cells, where Rich counts none (a woman technologist, 👩‍💻,
+  was 4 cells to prompt_toolkit and 2 to Rich 15 until #169), the rest of the line
+  goes on the next, so none is cut (#141). It is split there, where the window would
   wrap it (`_wrapped`), so each line the output area counts is one line of the
   window (#154).
 - A flag (🇯🇵) is two regional indicators (#157). prompt_toolkit counted each as 2
@@ -1074,17 +1082,39 @@ loop, prompt_toolkit's, and starts no thread beside it:
   character after it: the emoji is one character of the screen in the cells counted,
   written whole, so ♀️ does not go into the second cell of 🏋🏽. Rich 13 counts
   🏋🏽‍♀️ as 4 cells; tmux 3.4 leaves the last 2 blank.
+  On an emoji of 2 cells, or joined to one, a ZWJ sequence is 2 cells to Rich 15 and
+  tmux 3.4 too, but prompt_toolkit counted each emoji in it: 👨‍💻 took 4 cells,
+  🏳️‍🌈 and ❤️‍🔥 3, a family of three 6, and at 80x24 in tmux 3.4 the row of a slow
+  download kept by `download -o` showed old digits, as `71.4%39177 0B/s` (#169). So
+  `_emoji` finds each emoji that Rich counts in fewer cells than prompt_toolkit, and
+  what its first ZWJ joins on is not given to prompt_toolkit's window to count: it is
+  carried in a class of the cell before (`_written_with`, as
+  `class:emoji-joined-200d-1f4bb` for 👨‍💻's), in the output area (`_padded`) and in
+  the input line (`_PadEmoji`, which leaves it out of the line shown and maps the
+  cursor past it). `_join_seconds` writes it in that cell and drops the class, so the
+  emoji is one character of the screen in the cells Rich counts, with a cell after it
+  where its first emoji is 1 cell, as 🏳️ is. `_anchor_flags` takes a cell with a ZWJ
+  as a run of its own, as a cell with a skin tone, so the cells after it are written
+  at their own columns however a terminal draws it: tmux 3.4 draws a family of four
+  (👨‍👩‍👧‍👦, 25 bytes) in 4 cells, its last emoji apart, since one of its characters
+  holds 21 bytes at most, and the text after it is written over that emoji. Rich 13
+  counts each emoji of a ZWJ sequence, as prompt_toolkit does, so nothing changes
+  there.
   A character of 1 cell with a variation selector 16 after it, as ❤️ or ♀️, is 2
   cells to Rich 15 and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin
   tone, the cell after it, written at its counted column, went into its second cell:
   in tmux 3.4, downloads named `👍🏽❤️love.bin`, `🇯🇵❤️tokyo.bin` and
   `🏋🏽♀️-lift.bin` read `👍🏽❤️ ove.bin`, `🇯🇵❤️ okyo.bin` and `🏋🏽♀️ lift.bin`
-  (#167). It takes a cell after it too: `_pads` finds each emoji, with the selectors,
+  (#167). It takes a cell after it too: `_emoji` finds each emoji, with the selectors,
   skin tones and characters a ZWJ joins to it, that Rich counts, as `_widened` widens
   it, as a cell more than prompt_toolkit, and `_padded` puts the cell after it. The
   cell after a run of flags keeps the cells it takes when the run's class is put on
   it. Rich 13 counts the selector as no cell, so ❤️ takes 1 cell there, which tmux
-  3.4 draws over the cell after it.
+  3.4 draws over the cell after it. A keycap (1️⃣ #️⃣ *️⃣) is a digit, `#` or `*`,
+  the selector and the keycap mark (U+20E3): `_EMOJI` ended it at the selector, so
+  the cell after it came before the mark, which prompt_toolkit merged into that cell,
+  and `_join_seconds` emptied it. A terminal was never sent the mark, and showed a
+  bare digit in 2 cells (#169). The mark now goes with its emoji, as a skin tone does.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

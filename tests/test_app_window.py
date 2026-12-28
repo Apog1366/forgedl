@@ -7,9 +7,10 @@ Two things prompt_toolkit does on its own, that the app did not count on:
   prompt_toolkit, until it was made to count 2 as well (#157). A row Rich laid
   out in one line of 80 cells took two lines of the window, uncounted, so the
   newest answer's end went below the window. A thumbs up with a skin tone
-  (👍🏽) was too (#157); a woman technologist (👩‍💻, a woman and a laptop
-  joined by a zero-width joiner) is still 2 cells to Rich 15, 4 to
-  prompt_toolkit.
+  (👍🏽) was too (#157), and a woman technologist (👩‍💻, a woman and a laptop
+  joined by a zero-width joiner), 2 cells to Rich 15, 4 to prompt_toolkit
+  (#169). A control character still is: none to Rich, 2 or 4 to
+  prompt_toolkit, which shows \\x01 as ^A.
 * It keeps the input line's sideways scroll while the cursor shows: with
   ``lis`` typed, a window narrowed to 2 columns and widened back to 80 showed
   ``s`` until Home was pressed.
@@ -30,10 +31,16 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.layout.screen import Char
+from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
 
-from forgedl.interactive.app import _EMOJI_SECOND, _lines, _text_to_fragments
+from forgedl.interactive.app import (
+    _EMOJI_SECOND,
+    _JOINED,
+    _lines,
+    _text_to_fragments,
+)
 
 from .test_app_screen import (
     TYPED,
@@ -51,13 +58,26 @@ from .test_app_screen import (
 FLAG = "\U0001f1ef\U0001f1f5"  # 🇯🇵: J and P, two regional indicators
 # The issue's names: 🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-trip-01.bin and on.
 FLAGS = FLAG * 6 + "-trip-{:02}.bin"
-# A woman technologist: 2 cells to Rich 15, 4 to prompt_toolkit.
+# A woman technologist: 2 cells to Rich 15, 4 to prompt_toolkit's own count.
 TECHNOLOGIST = "\U0001f469‍\U0001f4bb"
+# A control character: no cell to Rich, 2 to prompt_toolkit, which shows ^A.
+CONTROL = "\x01"
 
 
 def _cells(text: str) -> int:
     """The cells prompt_toolkit's window gives ``text``."""
     return sum(Char(char).width for char in text)
+
+
+def _written(style: str, text: str) -> str:
+    """A fragment's text as the screen writes it: with what a ZWJ joins to its
+    emoji, which prompt_toolkit's window does not count, carried in its class
+    (#169)."""
+    for part in style.split():
+        if part.startswith(_JOINED):
+            codes = part[len(_JOINED) :].split("-")
+            text += "".join(chr(int(code, 16)) for code in codes)
+    return text
 
 
 def _until_blank(drawn: list[str]) -> list[str]:
@@ -166,9 +186,10 @@ class TestTheLinesAsTheWindowCountsThem:
         assert all(_cells(fragment_list_to_text(line)) <= width for line in lines)
         laid = fragment_list_to_text(_text_to_fragments(console, content, width))
         # Less the cell put after an emoji that takes one more than
-        # prompt_toolkit counts, as ☀️ (#167): it is no text.
+        # prompt_toolkit counts, as ☀️ (#167): it is no text. With what a ZWJ
+        # joins to an emoji, carried in its class (#169).
         shown = [
-            text
+            _written(style, text)
             for line in lines
             for style, text, *_ in line
             if _EMOJI_SECOND not in style.split()
@@ -176,15 +197,27 @@ class TestTheLinesAsTheWindowCountsThem:
         assert "".join(shown) == laid.replace("\n", "")
 
     def test_a_line_is_split_where_the_window_wraps_it(self) -> None:
-        """30 woman technologists: 60 cells to Rich 15, which leaves them on
-        one line of 80; 120 to prompt_toolkit, whose window wraps them after
-        20. Rich 13 counts 120 as well, and wraps them there itself."""
+        """60 control characters: no cell to Rich, which leaves them on one
+        line of 80; 120 to prompt_toolkit, whose window wraps them after 40."""
+        lines = _lines(Console(), Text(CONTROL * 60), 80)
+
+        assert list(map(fragment_list_to_text, lines)) == [CONTROL * 40, CONTROL * 20]
+
+    def test_a_line_of_zwj_emoji_is_one_line(self) -> None:
+        """30 woman technologists: 60 cells to Rich 15 and, since #169, to
+        prompt_toolkit, so its window wraps none. Rich 13 counts 120 and
+        wraps them after 20 itself."""
         lines = _lines(Console(), Text(TECHNOLOGIST * 30), 80)
 
-        assert list(map(fragment_list_to_text, lines)) == [
-            TECHNOLOGIST * 20,
-            TECHNOLOGIST * 10,
+        written = [
+            "".join(_written(style, text) for style, text, *_ in line)
+            for line in lines
         ]
+        if cell_len(TECHNOLOGIST) == 2:
+            assert written == [TECHNOLOGIST * 30]
+            assert [_cells(fragment_list_to_text(line)) for line in lines] == [60]
+        else:
+            assert written == [TECHNOLOGIST * 20, TECHNOLOGIST * 10]
 
     def test_a_line_of_skin_tones_is_split_only_by_rich(self) -> None:
         """30 thumbs up with a skin tone: since #157 prompt_toolkit counts a
@@ -206,22 +239,20 @@ class TestTheLinesAsTheWindowCountsThem:
     def test_the_styles_are_kept(self) -> None:
         """A style that goes on past the split goes on on the next line."""
         console = Console()
-        content = Text.from_markup(
-            f"[green]{TECHNOLOGIST * 25}[/]{TECHNOLOGIST * 5}"
-        )
+        content = Text.from_markup(f"[green]{CONTROL * 50}[/]{CONTROL * 10}")
 
         lines = _lines(console, content, 80)
 
         def cells(fragments) -> list[tuple[str, str]]:
             return [(style, char) for style, text, *_ in fragments for char in text]
 
-        assert [len(cells(line)) for line in lines] == [60, 30]
+        assert [len(cells(line)) for line in lines] == [40, 20]
         whole = cells(_text_to_fragments(console, content, 80))
         assert [cell for line in lines for cell in cells(line)] == [
             cell for cell in whole if cell[1] != "\n"
         ]
-        assert {style for style, _ in cells(lines[1])[:15]} == {"green"}
-        assert "green" not in {style for style, _ in cells(lines[1])[15:]}
+        assert {style for style, _ in cells(lines[1])[:10]} == {"green"}
+        assert "green" not in {style for style, _ in cells(lines[1])[10:]}
 
 
 # A long URL typed: 123 cells.

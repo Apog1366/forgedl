@@ -53,10 +53,12 @@ from forgedl.interactive.app import (
     _count_as_rich_does,
     _fit,
     _FlagWindow,
+    _left_of,
     _lines,
     _MarkSeconds,
     _name_column,
     _PadEmoji,
+    _right_of,
     _seconds,
     _widened_text,
 )
@@ -90,6 +92,7 @@ NARROW_BASES = frozenset(
 )
 VS16 = "\N{VARIATION SELECTOR-16}"  # the character before it as an emoji
 ZWJ = "\N{ZERO WIDTH JOINER}"  # joins the emoji on either side into one
+MARK = "\N{COMBINING ENCLOSING KEYCAP}"  # makes 1️ a keycap: 1️⃣
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -254,24 +257,38 @@ class _Tmux(_Vt):
     regional indicator. An emoji that takes a skin tone takes 2 cells, also
     one Unicode counts as 1, as ☝.
 
-    VS16 and a ZWJ go into the character that ends right before the cursor,
-    whatever moved the cursor there, and are dropped where none does. VS16
+    VS16, a ZWJ and a keycap mark go into the character that ends right
+    before the cursor, whatever moved the cursor there, and are dropped where
+    none does. VS16
     makes a character of 1 cell take 2, as ❤️, over the cell after it. A ZWJ
     joins the character after it into the one before, which keeps its cells:
-    🏋🏽‍♀️ takes the 2 of 🏋🏽.
+    🏋🏽‍♀️ takes the 2 of 🏋🏽, 👨‍💻 the 2 of 👨. A character holds 21 bytes at
+    most: what would make it more is drawn apart, so a family of four
+    (👨‍👩‍👧‍👦, 25 bytes) takes 4 cells, its boy apart.
     """
 
     WIDE = NARROW_BASES
 
     # The regional indicators a character holds at most.
     MOST = 5
+    # The bytes a character holds at most.
+    BYTES = 21
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows, flag=2)
 
     def _put(self, char: str) -> None:
         line, left = self.cells[self.y], self._left()
-        if char in (VS16, ZWJ) or (left is not None and line[left].endswith(ZWJ)):
+        if (
+            left is not None
+            and line[left].endswith(ZWJ)
+            and len((line[left] + char).encode()) > self.BYTES
+        ):
+            super()._put(char)
+            return
+        if char in (VS16, ZWJ, MARK) or (
+            left is not None and line[left].endswith(ZWJ)
+        ):
             if left is not None:
                 line[left] += char
                 if char == VS16 and self._width(left) == 1 and self.x < self.columns:
@@ -979,6 +996,400 @@ class TestAnEmojiWithVs16:
         assert _tag(cells[2]) == _tag(cells[0])
         assert escapes[2] == "\x1b[3G"
         assert escapes[counted + 2] == f"\x1b[{counted + 3}G"
+
+
+TECHNOLOGIST = "\U0001f468" + ZWJ + "\U0001f4bb"  # 👨‍💻: a man and a laptop
+RAINBOW = "\U0001f3f3" + VS16 + ZWJ + "\U0001f308"  # 🏳️‍🌈: a white flag, a rainbow
+FIRE = HEART + ZWJ + "\U0001f525"  # ❤️‍🔥: a heart and a fire
+FAMILY = "\U0001f468" + ZWJ + "\U0001f469" + ZWJ + "\U0001f467"  # 👨‍👩‍👧
+# Line 1's emoji: on an emoji of 2 cells, or joined to one.
+WIDE_ZWJ = {
+    "technologist": TECHNOLOGIST,
+    "rainbow flag": RAINBOW,
+    "heart on fire": FIRE,
+    "family": FAMILY,
+    "toned technologist": "\U0001f469" + TONE + ZWJ + "\U0001f4bb",  # 👩🏽‍💻
+}
+# Rich 13 counts each emoji a ZWJ joins, as prompt_toolkit does: 👨‍💻 is 4.
+rich_joins_zwj = pytest.mark.skipif(
+    cell_len(TECHNOLOGIST) != 2, reason="Rich 13 counts each emoji a ZWJ joins"
+)
+
+
+def _joined_class(joined: str) -> str:
+    """The class that carries what a ZWJ joins to an emoji in its cell."""
+    return "class:emoji-joined-" + "-".join(f"{ord(char):x}" for char in joined)
+
+
+class TestAZwjEmojiOnAWideOne:
+    """Line 1 of #169's QA digest: a slow download whose name, kept by
+    ``download -o``, has a ZWJ emoji on an emoji of 2 cells or joined to one
+    (👨‍💻 🏳️‍🌈 ❤️‍🔥, a family) at 80x24 in tmux 3.4. Its row's percentage
+    and speed showed old digits (``71.4%39177 0B/s``): Rich 15 and tmux 3.4
+    count each as 2 cells, prompt_toolkit counted each emoji the ZWJ joins, 3
+    to 6 cells, so the screen diff wrote the new digits 1 to 4 cells off."""
+
+    @rich_joins_zwj
+    async def test_each_row_shows_its_own_digits(self) -> None:
+        """Each row lines up with the plain one, and shows its new percentage
+        and speed once they change."""
+        names = [emoji + "-long-name.bin" for emoji in WIDE_ZWJ.values()]
+        names.append("plain-name-1.bin")
+        played = _Played(_Tmux(80, 24))
+
+        def running(downloaded: int, speed: float) -> tuple[DownloadView, ...]:
+            return tuple(
+                replace(_thumbs(downloaded, speed, name), id=i)
+                for i, name in enumerate(names, 1)
+            )
+
+        async with played.running(list(running(132, 12.3 * 1024))):
+            await played.until(lambda drawn: "Downloads: 6" in drawn)
+            played.dashboard.state.publish(
+                replace(
+                    played.dashboard.state.snapshot,
+                    downloads=running(457, 1023.9 * 1024),
+                )
+            )
+            lines = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+
+        end = " downloading #########-----------  45.7% 1023.9 KB/s"
+        rows = [f"  #{i:<4} {name}{end}" for i, name in enumerate(names, 1)]
+        assert lines[3:10] == [*rows, "Downloads: 6"]
+        cells = played.terminal.cells[3:9]
+        assert [_column(line, end) for line in cells] == [8 + 16] * 6
+
+    @rich_joins_zwj
+    async def test_a_family_of_four_lines_up(self) -> None:
+        """tmux 3.4 draws 👨‍👩‍👧‍👦 in 4 cells, its boy apart: one of its
+        characters holds 21 bytes at most. Each cell after it is written at
+        its own column, so its row lines up, the boy under the text after it."""
+        four = FAMILY + ZWJ + "\U0001f466"
+        name = four + "-long-name.bin"
+
+        def running(downloaded: int, speed: float) -> tuple[DownloadView, ...]:
+            plain = _thumbs(downloaded, speed, "plain-name-1.bin")
+            return _thumbs(downloaded, speed, name), replace(plain, id=2)
+
+        played = _Played(_Tmux(80, 24))
+        async with played.running(list(running(132, 12.3 * 1024))):
+            await played.until(lambda drawn: "Downloads: 2" in drawn)
+            faster = running(457, 1023.9 * 1024)
+            played.dashboard.state.publish(
+                replace(played.dashboard.state.snapshot, downloads=faster)
+            )
+            lines = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+            drawn = played.drawn()
+
+        end = " downloading #########-----------  45.7% 1023.9 KB/s"
+        assert drawn[3] == "  #1    " + name + end
+        assert lines[3] == "  #1    " + FAMILY + ZWJ + "-long-name.bin" + end
+        assert _column(played.terminal.cells[3], end) == 8 + 16
+
+    @rich_joins_zwj
+    @pytest.mark.parametrize("emoji", WIDE_ZWJ.values(), ids=list(WIDE_ZWJ))
+    def test_it_is_one_character_of_2_cells(self, emoji: str) -> None:
+        """On the screen, in the cells Rich counts, written whole after they
+        are erased, and the cell after it at its own column. What the ZWJ
+        joins on was carried in the class of its cell, which is dropped."""
+        line = _lines(Console(), Text("a" + emoji + "b"), 8)
+
+        cells, escapes = _laid(line[0], 8)
+
+        assert [(cell.char, cell.width) for cell in cells[:4]] == [
+            ("a", 1),
+            (emoji, 2),
+            ("", 0),
+            ("b", 1),
+        ]
+        assert escapes[1] == "\x1b[2G\x1b[2X\x1b[2G"
+        assert escapes[3] == "\x1b[4G"
+        assert not any("emoji-joined" in cell.style for cell in cells)
+
+    @rich_joins_zwj
+    async def test_the_input_line_shows_each(self) -> None:
+        """Typed, then Home and End: the cursor goes back to the text's end,
+        which it was 2 to 4 cells past per emoji when prompt_toolkit counted
+        them as 3 to 6 cells."""
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + TECHNOLOGIST + "-in" + RAINBOW + "x" + FIRE + "y.bin"
+        played = _Played(_Tmux(80, 24))
+        buffer = None
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("y.bin"))
+            typed_at = played.terminal.x
+            played.pipe.send_text("\x1b[H")  # Home
+            await _until(lambda: buffer.cursor_position == 0)
+            played.pipe.send_text("\x1b[F")  # End
+            await played.until(lambda drawn: buffer.cursor_position == len(url))
+            end_at = played.terminal.x
+
+        assert typed[-1] == url
+        line = played.terminal.cells[23]
+        assert _column(line, "-in") == len(start) + 2
+        assert _column(line, "y.bin") == len(start) + 10
+        assert typed_at == end_at == len(start) + 15
+
+    @rich_joins_zwj
+    def test_what_a_zwj_joins_on_is_not_in_the_input_line_shown(self) -> None:
+        """It is carried in the class of its emoji's cell; 🏳️ is 1 cell, so a
+        cell is put after 🏳️‍🌈. The cursor after an emoji is after its cells."""
+        fragments = [("", "a" + TECHNOLOGIST + "b"), ("bold", RAINBOW)]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        shown = _PadEmoji().apply_transformation(ti)
+
+        assert [(style.split(), text) for style, text, *_ in shown.fragments] == [
+            ([], "a"),
+            ([_joined_class(TECHNOLOGIST[1:])], TECHNOLOGIST[0]),
+            ([], "b"),
+            (["bold", _joined_class(RAINBOW[2:])], RAINBOW[0]),
+            (["bold"], VS16),
+            (["bold", _EMOJI_SECOND], " "),
+        ]
+        assert list(map(shown.source_to_display, range(10))) == [
+            0,
+            1,
+            2,
+            2,
+            2,
+            3,
+            4,
+            5,
+            5,
+            6,
+        ]
+        assert list(map(shown.display_to_source, range(7))) == [0, 1, 4, 5, 6, 9, 9]
+
+
+# Line 3's keycaps: a digit, # or *, VS16 and the keycap mark.
+KEYCAPS = {name: char + VS16 + MARK for name, char in [("1", "1"), ("#", "#"), ("*", "*")]}
+
+
+def _recorded(played: _Played) -> list[str]:
+    """What the app writes to ``played``'s terminal from now on, kept."""
+    written: list[str] = []
+    play = played.terminal.play
+
+    def recorded(data: str) -> None:
+        written.append(data)
+        play(data)
+
+    played.terminal.play = recorded
+    return written
+
+
+class TestAKeycap:
+    """Line 3 of #169's QA digest: a keycap (1️⃣ #️⃣ *️⃣) in a name or the
+    input line lost its mark: the app wrote ``1️`` in 2 cells and never sent
+    U+20E3 (E2 83 A3), so a terminal that draws keycaps showed a bare digit.
+    The emoji was ended at its VS16, and the cell put after it took the mark
+    into its own, which held nothing."""
+
+    @rich_counts_vs16
+    async def test_its_row_sends_its_mark(self) -> None:
+        """``download -o '1️⃣-keycap.bin'``: its row is sent the keycap whole,
+        and lines up with a plain row's."""
+        name = KEYCAPS["1"] + "-keycap-x.bin"
+
+        def running(downloaded: int, speed: float) -> list[DownloadView]:
+            plain = _thumbs(downloaded, speed, "plain-name1.bin")
+            return [_thumbs(downloaded, speed, name), replace(plain, id=2)]
+
+        played = _Played(_Tmux(80, 24))
+        written = _recorded(played)
+        async with played.running(running(132, 12.3 * 1024)):
+            lines = await played.until(lambda drawn: "Downloads: 2" in drawn)
+
+        assert b"\xe2\x83\xa3" in "".join(written).encode()
+        end = " downloading ##------------------  13.2% 12.3 KB/s"
+        assert lines[3:5] == ["  #1    " + name + end, "  #2    plain-name1.bin" + end]
+        rows = played.terminal.cells[3:5]
+        assert [_column(line, end) for line in rows] == [8 + 15] * 2
+
+    @pytest.mark.parametrize("keycap", KEYCAPS.values(), ids=list(KEYCAPS))
+    def test_it_is_one_character_with_its_mark(self, keycap: str) -> None:
+        """On the screen, its mark in its cell, in the cells Rich counts: 2
+        since Rich 15, 1 to Rich 13, which counts VS16 as no cell."""
+        counted = cell_len(keycap)
+        line = _lines(Console(), Text("a" + keycap + "b"), 6)
+
+        cells, _ = _laid(line[0], 6)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 2]] == [
+            ("a", 1),
+            (keycap, counted),
+            *[("", 0)] * (counted - 1),
+            ("b", 1),
+        ]
+
+    @rich_counts_vs16
+    async def test_the_input_line_sends_each_mark(self) -> None:
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + KEYCAPS["1"] + "x" + KEYCAPS["#"] + "y.bin"
+        played = _Played(_Tmux(80, 24))
+        written = _recorded(played)
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("y.bin"))
+            played.pipe.send_text("\x1b[H")  # Home
+            await _until(lambda: buffer.cursor_position == 0)
+            played.pipe.send_text("\x1b[F")  # End
+            await played.until(lambda drawn: buffer.cursor_position == len(url))
+            end_at = played.terminal.x
+
+        assert "".join(written).count(MARK) >= 2
+        assert typed[-1] == url
+        line = played.terminal.cells[23]
+        assert _column(line, "x") == len(start) + 2
+        assert _column(line, "y.bin") == len(start) + 5
+        assert end_at == len(start) + 10
+
+    @rich_counts_vs16
+    def test_the_cell_put_after_it_is_after_its_mark(self) -> None:
+        fragments = [("", "a" + KEYCAPS["*"] + "b")]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        shown = _PadEmoji().apply_transformation(ti)
+
+        assert [(style.split(), text) for style, text, *_ in shown.fragments] == [
+            ([], "a"),
+            ([], "*"),
+            ([], VS16),
+            ([], MARK),
+            ([_EMOJI_SECOND], " "),
+            ([], "b"),
+        ]
+
+
+LEFT, RIGHT, BACKSPACE, DELETE = "\x1b[D", "\x1b[C", "\x7f", "\x1b[3~"
+HOME, ESC_MINUS = "\x1b[H", "\x1b-"
+
+
+class TestTheCursorStepsOverAnEmoji:
+    """Line 4 of #169's QA digest: Left stepped into ☝🏽 one code point at a
+    time. At 80x24 in tmux 3.4, ``abc☝🏽defghi`` typed, Left 7 times and Z
+    typed read ``abc☝Zd fghi`` until a resize: Z went between ☝ and its skin
+    tone, which tmux 3.4 draws in 2 cells of its own after a letter. Backspace
+    right after ☝🏽 deleted its skin tone only, and left the cursor 1 cell
+    right: ☝ alone is 2 cells to tmux 3.4, 1 to the app."""
+
+    async def test_the_issues_way_to_see_it(self) -> None:
+        """Left 7 times goes before ☝🏽, so Z goes there. Rich 13 counts ☝🏽 as
+        3 cells: tmux 3.4 leaves the last blank."""
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text("abc" + POINTING + "defghi")
+            await played.until(lambda drawn: drawn[-1].endswith("defghi"))
+            played.pipe.send_text(LEFT * 7 + "Z")
+            typed = await played.until(lambda drawn: "Z" in drawn[-1])
+            typed_at = played.terminal.x
+
+        blank = " " * (_toned_cells() - 2)
+        assert buffer.text == "abcZ" + POINTING + "defghi"
+        assert typed[-1] == "abcZ" + POINTING + blank + "defghi"
+        assert typed_at == 4
+
+    @pytest.mark.parametrize(
+        ("keys", "text", "at"),
+        [
+            (BACKSPACE, "abc", 3),
+            (LEFT * 3 + BACKSPACE, "abcdef", 3),
+            (LEFT * 4 + DELETE, "abcdef", 3),
+            ("\x1b[H" + RIGHT * 4 + "Z", "abc" + POINTING + "Zdef", None),  # Home
+        ],
+        ids=["backspace after it", "backspace before d", "delete", "right"],
+    )
+    async def test_backspace_delete_and_right(
+        self, keys: str, text: str, at: int | None
+    ) -> None:
+        """In ``abc☝🏽``, or ``abc☝🏽def``, each takes ☝🏽 whole."""
+        typed = "abc" + POINTING + ("" if keys == BACKSPACE else "def")
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text == text)
+            shown = await played.until(lambda drawn: drawn[-1] == text)
+            shown_at = played.terminal.x
+
+        blank = " " * (_toned_cells() - 2)
+        assert shown[-1] == text.replace(POINTING, POINTING + blank)
+        if at is not None:
+            assert shown_at == at
+
+    def test_each_emoji_is_one_character(self) -> None:
+        """With its skin tone, what a ZWJ joins to it, or its keycap mark; a
+        cursor between them goes to its start or its end."""
+        text = "a" + POINTING + "b" + TECHNOLOGIST + "c" + KEYCAPS["1"]
+        starts = [0, 1, 3, 4, 7, 8, 11]
+
+        assert [_left_of(text, i) for i in starts] == [0, 0, 1, 3, 4, 7, 8]
+        assert [_right_of(text, i) for i in starts] == [1, 3, 4, 7, 8, 11, 11]
+        assert (_left_of(text, 2), _right_of(text, 2)) == (1, 3)
+        assert (_left_of(text, 11, 2), _right_of(text, 0, 3)) == (7, 4)
+
+    def test_a_negative_count_goes_the_other_way(self) -> None:
+        """As prompt_toolkit's own Left and Right do (Esc - Left); a count of
+        0 stays, even inside an emoji."""
+        text = "a" + POINTING + "b" + TECHNOLOGIST + "c" + KEYCAPS["1"]
+
+        assert [_left_of(text, i, -1) for i in (0, 1, 7, 11)] == [1, 3, 8, 11]
+        assert [_right_of(text, i, -1) for i in (0, 1, 7, 11)] == [0, 0, 4, 8]
+        assert (_left_of(text, 1, -3), _right_of(text, 11, -2)) == (7, 7)
+        assert (_left_of(text, 2, 0), _right_of(text, 2, 0)) == (2, 2)
+
+    @pytest.mark.parametrize(
+        ("keys", "text"),
+        [
+            (ESC_MINUS + LEFT + "Z", "abc" + POINTING + "defZ"),
+            (LEFT * 4 + ESC_MINUS + LEFT + "Z", "abc" + POINTING + "Zdef"),
+            (HOME + ESC_MINUS + RIGHT + "Z", "Zabc" + POINTING + "def"),
+            (LEFT * 3 + ESC_MINUS + RIGHT + "Z", "abcZ" + POINTING + "def"),
+            (LEFT * 4 + ESC_MINUS + BACKSPACE, "abcdef"),
+            (LEFT * 4 + ESC_MINUS + "2" + BACKSPACE, "abcef"),
+            (LEFT * 3 + ESC_MINUS + DELETE, "abcdef"),
+            (LEFT * 2 + ESC_MINUS + "2" + DELETE, "abcef"),
+        ],
+        ids=[
+            "left at the end",
+            "left",
+            "right at the start",
+            "right",
+            "backspace",
+            "backspace by 2",
+            "delete",
+            "delete by 2",
+        ],
+    )
+    async def test_a_negative_count(self, keys: str, text: str) -> None:
+        """Esc - before a key takes it the other way, ☝🏽 whole: a Left is a
+        Right, a Backspace a Delete, and back. Left at the end raised
+        IndexError, Backspace failed prompt_toolkit's assertion, Delete took
+        all but the last character after the cursor."""
+        typed = "abc" + POINTING + "def"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text == text)
+            shown = await played.until(lambda drawn: drawn[-1] == text)
+
+        blank = " " * (_toned_cells() - 2)
+        assert shown[-1] == text.replace(POINTING, POINTING + blank)
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

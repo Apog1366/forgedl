@@ -737,6 +737,20 @@ is made.
   right after ☝🏽 deleted its skin tone only and left the cursor 1 cell right. A count
   before one of them (Esc 3 Left) takes so many characters, and a negative one (Esc -
   Left) goes the other way, as prompt_toolkit's own keys do (#169).
+- The interactive app shows the letter a zero-width joiner joins after a virama in
+  Indic text, as in क्‍ष, ශ්‍රී and ന്‍x. With Rich 15, `download -o 'क्‍ष-hindi.bin'`
+  showed `क्-hindi.bin` in its row and in `info`, and `info क्‍ष-ශ්‍රී-end` typed showed
+  `info क्-ශ්ී-end`. A printable ASCII character after the joiner, as the x of ന്‍x,
+  takes a cell of its own, as tmux 3.4 draws it. Left, Right, Backspace and Delete in
+  the input line now take a letter with the signs on it, as कि, क् or क्‍ष, as one
+  character: Backspace after it deleted only its last sign (ि, ्, ्‍ष), and Delete
+  before कि only क; each now deletes the letter with its signs (#171).
+- The interactive app lines up the row of a download whose name has a spacing vowel
+  sign, as in Hindi (ा ि ी) or Sinhala (ා), and shows its own percentage and speed.
+  tmux 3.4 gives each such sign a cell, and Rich 15 and prompt_toolkit none: at 80x24
+  in tmux 3.4 the row of a slow download named `नाम-हिंदी.bin` had its columns 3
+  cells right of a plain row's and read `downloadin# #------------------11
+  58.228658.6 KB/s`. Each sign now takes its cell, also in the input line (#171).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -957,7 +957,8 @@ loop, prompt_toolkit's, and starts no thread beside it:
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
   prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C; Left, Right,
   Backspace and Delete, which take an emoji with its skin tone, what a ZWJ joins to it
-  or its keycap mark as one character, `_left_of` and `_right_of`, by `_EMOJI`: one
+  or its keycap mark as one character, `_left_of` and `_right_of`, by `_characters`,
+  which takes a letter's signs of no cell with it too (#171): one
   code point at a time, Left stepped into ☝🏽, and a letter typed there left a skin
   tone that tmux 3.4 draws in 2 cells of its own after it, #169), and its one
   renderer. Each row is a download's id, file name, status, a 20-cell bar, its
@@ -1100,6 +1101,35 @@ loop, prompt_toolkit's, and starts no thread beside it:
   holds 21 bytes at most, and the text after it is written over that emoji. Rich 13
   counts each emoji of a ZWJ sequence, as prompt_toolkit does, so nothing changes
   there.
+  A ZWJ joins letters too: in Indic text it follows a virama, a sign of no cell, as in
+  क्‍ष and ශ්‍රී, which Rich 15 counts as 1 cell and tmux 3.4 draws in 1. What the ZWJ
+  joins on was carried in the class of the virama's cell, which prompt_toolkit merges
+  into the cell before it, so the class was lost: `download -o 'क्‍ष-hindi.bin'`
+  showed `क्-hindi.bin` in its row and in `info` (#171). So a character of the screen
+  takes each character of no cell after it, as a virama, an accent that combines or a
+  vowel sign (`_characters`), and `_carrier` puts the class on क. `_left_of` and
+  `_right_of` split the text by the same characters, so Left, Right, Backspace and
+  Delete take कि, क् or क्‍ष whole: Backspace after one deleted only its last sign
+  (ि, ्, ्‍ष). tmux 3.4 joins no printable ASCII character after a ZWJ, as it writes
+  one through a path of its own: ന്‍x is 2 cells there and 1 to Rich 15, and carried
+  in the class of ന's cell its x went under the cell after it. So a ZWJ joins no
+  such character to a character of the screen
+  (`_EMOJI`, `_JOINS`), and `_cell_len` counts the cells tmux 3.4 draws a text in:
+  those Rich counts, and a cell for each such character after a ZWJ that Rich 15
+  counts as joined (`_UNJOINED`). `_name_column` measures the names by it, and `_fit`
+  cuts and pads them by it (`_sized`, which keeps Rich's `set_cell_size` for a text
+  Rich counts alike), so the row of `ന്‍x-malayalam.bin` lines up.
+  A spacing mark, as the vowel signs ा ि ी (Hindi) and ා (Sinhala), is 1 cell to the
+  C library and tmux 3.4, none to Rich 15 and prompt_toolkit; Rich 13 counts it as
+  the C library does. So नाम was 3 cells to tmux 3.4 and 2 to the app: at 80x24 the
+  row of a slow download named `नाम-हिंदी.bin` had its columns 3 cells right of a
+  plain row's, and the screen diff wrote its new digits 3 cells off (#171). A letter
+  with a spacing mark now takes the cells tmux 3.4 draws it in: `_cell_len` counts
+  them too (`_spacing` gives a mark's cells), so the names are measured and cut so.
+  `_emoji` finds such a letter, as ना, as one a cell more than prompt_toolkit counts
+  for each mark, so `_padded` and `_PadEmoji` put a cell of the class `emoji-second`
+  after it, which `_join_seconds` joins to it: ना takes 2 cells, ကော (Myanmar, with 2
+  marks) 3.
   A character of 1 cell with a variation selector 16 after it, as ❤️ or ♀️, is 2
   cells to Rich 15 and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin
   tone, the cell after it, written at its counted column, went into its second cell:

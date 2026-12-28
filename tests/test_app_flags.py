@@ -24,6 +24,7 @@ import io
 import os
 import re
 import signal
+import unicodedata
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -49,6 +50,7 @@ from forgedl.interactive.app import (
     CommandExecutor,
     InteractiveDashboard,
     _anchor_flags,
+    _cell_len,
     _cells,
     _count_as_rich_does,
     _fit,
@@ -241,6 +243,18 @@ class _Vt:
             line[x] = " "
 
 
+# The characters tmux 3.4 writes through a path of its own, which joins none of
+# them after a ZWJ.
+PRINTABLE_ASCII = frozenset(map(chr, range(0x20, 0x7F)))
+
+
+def _combines(char: str) -> bool:
+    """Whether the C library counts ``char`` as no cell, as tmux 3.4 draws it:
+    a mark that combines (VS16, a keycap mark, a virama) or a format character
+    (a ZWJ)."""
+    return unicodedata.category(char) in ("Mn", "Me", "Cf")
+
+
 class _Tmux(_Vt):
     """A terminal ``columns`` by ``rows`` that draws regional indicators as
     tmux 3.4 does.
@@ -257,14 +271,16 @@ class _Tmux(_Vt):
     regional indicator. An emoji that takes a skin tone takes 2 cells, also
     one Unicode counts as 1, as ☝.
 
-    VS16, a ZWJ and a keycap mark go into the character that ends right
-    before the cursor, whatever moved the cursor there, and are dropped where
-    none does. VS16
+    A character of no cell to the C library, as VS16, a ZWJ, a keycap mark or
+    a virama (्), goes into the character that ends right before the cursor,
+    whatever moved the cursor there, and is dropped where none does. VS16
     makes a character of 1 cell take 2, as ❤️, over the cell after it. A ZWJ
     joins the character after it into the one before, which keeps its cells:
-    🏋🏽‍♀️ takes the 2 of 🏋🏽, 👨‍💻 the 2 of 👨. A character holds 21 bytes at
-    most: what would make it more is drawn apart, so a family of four
-    (👨‍👩‍👧‍👦, 25 bytes) takes 4 cells, its boy apart.
+    🏋🏽‍♀️ takes the 2 of 🏋🏽, 👨‍💻 the 2 of 👨. It joins no printable ASCII
+    character, which tmux 3.4 writes through a path of its own: ന്‍x takes 2
+    cells. A character holds 21 bytes at most: what would make it more is
+    drawn apart, so a family of four (👨‍👩‍👧‍👦, 25 bytes) takes 4 cells, its
+    boy apart.
     """
 
     WIDE = NARROW_BASES
@@ -286,9 +302,8 @@ class _Tmux(_Vt):
         ):
             super()._put(char)
             return
-        if char in (VS16, ZWJ, MARK) or (
-            left is not None and line[left].endswith(ZWJ)
-        ):
+        joined = left is not None and line[left].endswith(ZWJ)
+        if _combines(char) or (joined and char not in PRINTABLE_ASCII):
             if left is not None:
                 line[left] += char
                 if char == VS16 and self._width(left) == 1 and self.x < self.columns:
@@ -1658,3 +1673,274 @@ class TestWithoutPromptToolkitsTable:
             4: "\x1b[5G",
             5: "\x1b[6G",
         }
+
+
+# Line 1 of #171's QA digest: letters a ZWJ joins after a virama, a sign of no
+# cell: क्‍ष (Hindi) and ශ්‍රී (Sinhala, which ends with a sign of no cell too),
+# 1 cell each to Rich 15 and tmux 3.4, and ന്‍ with x after it (Malayalam),
+# which tmux 3.4 draws in 2: it joins no printable ASCII character after a ZWJ.
+INDIC_ZWJ = {
+    "hindi": "क्" + ZWJ + "ष",
+    "sinhala": "ශ්" + ZWJ + "රී",
+    "malayalam": "ന്" + ZWJ + "x",
+}
+KSSA, SHRI, CHILLU = INDIC_ZWJ.values()
+END = "\x1b[F"
+# Rich 13 counts each letter a ZWJ joins, as prompt_toolkit does: क्‍ष is 2.
+rich_joins_letters = pytest.mark.skipif(
+    cell_len(KSSA) != 1, reason="Rich 13 counts each letter a ZWJ joins"
+)
+
+
+def _tmux_cells(text: str) -> int:
+    """The cells tmux 3.4 draws ``text`` in, as :class:`_Tmux` does: none for a
+    character of no cell to the C library, nor for one a ZWJ joins to the
+    character before; 2 for a wide character, 1 for any other."""
+    cells = 0
+    for i, char in enumerate(text):
+        joined = i and text[i - 1] == ZWJ and char not in PRINTABLE_ASCII
+        if _combines(char) or joined:
+            continue
+        cells += 2 if cell_len(char) == 2 else 1
+    return cells
+
+
+def _letters(text: str) -> str:
+    """``text`` as tmux 3.4 shows it in the app: क्‍ष and ශ්‍රී in 1 cell, and
+    blank after each the cells more that Rich counts (Rich 13 counts 2)."""
+    for letter in (KSSA, SHRI):
+        text = text.replace(letter, letter + " " * (cell_len(letter) - 1))
+    return text
+
+
+class TestALetterAZwjJoinsAfterAVirama:
+    """Line 1 of #171's QA digest: ``download -o 'क्‍ष-hindi.bin' URL`` (also
+    ශ්‍රී and ന്‍x) at 80x24 in tmux 3.4 showed ``क्-hindi.bin`` in its row and
+    in ``info``, and ``info क्‍ष-ශ්‍රී-end`` typed showed ``info क्-ශ්ී-end``.
+    What the ZWJ joins on was carried in a class of the virama's cell, which
+    prompt_toolkit merges into the cell before it, so the class was lost. The
+    x of ന്‍x, which tmux 3.4 does not join, takes a cell of its own."""
+
+    async def test_each_row_and_its_info_show_its_name(self) -> None:
+        names = [f"{letter}-{script}.bin" for script, letter in INDIC_ZWJ.items()]
+        names.append("plain.bin")
+        shown = list(map(_letters, names))
+        column = max(map(_tmux_cells, shown))
+        played = _Played(_Tmux(80, 24))
+        answers = []
+        async with played.running(names):
+            rows = await played.until(lambda drawn: "Downloads: 4" in drawn)
+            cells = played.terminal.cells[3:7]
+            columns = [_column(line, " completed") for line in cells]
+            for i, name in enumerate(names[:3], 1):
+                executor = CommandExecutor(_Producer(name))
+                parsed = ParsedCommand(raw=f"info {i}", command="info", args=[str(i)])
+                played.dashboard._emit_feedback(await executor.execute(parsed, None))
+                heading = f"Download #{i}:"
+                answered = await played.until(lambda drawn, h=heading: h in drawn)
+                start = answered.index(heading)
+                answers.append(answered[start : start + 7])
+
+        assert rows[3:8] == [
+            f"  #{i:<4} {name}{' ' * (column - _tmux_cells(name))} completed   "
+            f"{'#' * 20} 100.0%"
+            for i, name in enumerate(shown, 1)
+        ] + ["Downloads: 4"]
+        assert columns == [8 + column] * 4
+        assert answers == [
+            list(map(_letters, info(i, name))) for i, name in enumerate(names[:3], 1)
+        ]
+
+    async def test_the_input_line_shows_them(self) -> None:
+        """Typed, then Home and End: the cursor goes back to the text's end."""
+        typed = "info " + KSSA + "-" + SHRI + "-" + CHILLU + "-end"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            shown = await played.until(lambda drawn: drawn[-1].endswith("-end"))
+            typed_at = played.terminal.x
+            played.pipe.send_text(HOME)
+            await _until(lambda: buffer.cursor_position == 0)
+            played.pipe.send_text(END)
+            await played.until(lambda drawn: buffer.cursor_position == len(typed))
+            end_at = played.terminal.x
+
+        assert shown[-1] == _letters(typed)
+        assert typed_at == end_at == _tmux_cells(_letters(typed))
+
+    @pytest.mark.parametrize("letter", INDIC_ZWJ.values(), ids=list(INDIC_ZWJ))
+    def test_it_is_one_character_of_the_screen(self, letter: str) -> None:
+        """In the cells the app counts, written whole after they are erased,
+        and the cell after it at its own column: ന്‍x takes 2, as tmux 3.4
+        draws it. The class that carried what the ZWJ joins on is dropped."""
+        counted = _tmux_cells(_letters(letter))
+        line = _lines(Console(), Text("a" + letter + "b"), 8)
+
+        cells, escapes = _laid(line[0], 8)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 2]] == [
+            ("a", 1),
+            (letter, counted),
+            *[("", 0)] * (counted - 1),
+            ("b", 1),
+        ]
+        assert escapes[1] == f"\x1b[2G\x1b[{counted}X\x1b[2G"
+        assert escapes[counted + 1] == f"\x1b[{counted + 2}G"
+        assert not any("emoji-joined" in cell.style for cell in cells)
+
+    @rich_joins_letters
+    def test_the_letter_before_the_virama_carries_what_is_joined(self) -> None:
+        """In the input line, what the ZWJ joins on is carried in the class of
+        क, not of the virama, which prompt_toolkit merges into क's cell."""
+        fragments = [("", "a" + KSSA + "b")]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        shown = _PadEmoji().apply_transformation(ti)
+
+        assert [(style.split(), text) for style, text, *_ in shown.fragments] == [
+            ([], "a"),
+            ([_joined_class(ZWJ + "ष")], "क"),
+            ([], "्"),
+            ([], "b"),
+        ]
+
+    def test_the_cursor_steps_over_it_whole(self) -> None:
+        """Left and Right take a letter with its signs of no cell and what a
+        ZWJ joins to it as one character, as they take an emoji; the x of ന്‍x
+        is one of its own."""
+        text = "a" + KSSA + "b" + SHRI + CHILLU
+
+        assert [_right_of(text, i) for i in (0, 1, 5, 6, 11)] == [1, 5, 6, 11, 14]
+        assert [_left_of(text, i) for i in (15, 14, 11, 6, 5)] == [14, 11, 6, 5, 1]
+        assert (_left_of(text, 3), _right_of(text, 3)) == (1, 5)
+
+    @pytest.mark.parametrize("key", ["backspace", "delete"])
+    @pytest.mark.parametrize(
+        "letter", ["कि", "क्", KSSA], ids=["vowel sign", "virama", "zwj"]
+    )
+    async def test_backspace_and_delete_take_it_whole(
+        self, letter: str, key: str
+    ) -> None:
+        """In ``aकिb``, ``aक्b`` or ``aक्‍षb``, Backspace after the letter and
+        Delete before it delete it with its signs, as they delete an emoji
+        whole. Backspace deleted its last sign only (ि, ्, ्‍ष), and Delete
+        only क, which left its signs on a."""
+        typed = "a" + letter + "b"
+        keys = LEFT + BACKSPACE if key == "backspace" else LEFT * 2 + DELETE
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text != typed)
+            shown = await played.until(lambda drawn: drawn[-1] == buffer.text)
+            shown_at = played.terminal.x
+
+        assert (buffer.text, shown[-1], shown_at) == ("ab", "ab", 1)
+
+    def test_the_names_are_measured_and_cut_as_tmux_draws_them(self) -> None:
+        """ന്‍x is 2 cells to tmux 3.4, 1 to Rich 15: its name's column takes
+        the cells tmux 3.4 draws, and each cut of it the cells asked for, as
+        the app counts them."""
+        name = CHILLU + "-malayalam.bin"
+
+        assert _name_column([name]) == _cell_len(name) == _tmux_cells(name) == 16
+        for width in range(1, 19):
+            assert _cell_len(_fit(name, width)) == width, width
+
+
+# Line 3 of #171's QA digest: names with spacing marks, 1 cell each to the C
+# library and tmux 3.4, none to Rich 15 and prompt_toolkit: the vowel signs ा ि ी
+# (Hindi) and ා (Sinhala, with ං); ကော (Myanmar) has 2 on one letter.
+SPACED = ["नाम-हिंदी.bin", "ලංකා-sinhala.bin", "ကော-myanmar.bin"]
+
+
+class TestASpacingMark:
+    """Line 3 of #171's QA digest: a slow download named नाम-हिंदी.bin at 80x24
+    in tmux 3.4 read ``downloadin# #------------------11 58.228658.6 KB/s``, its
+    columns 3 cells right of a plain row's. tmux 3.4 gives each spacing mark a
+    cell, Rich 15 and prompt_toolkit none: नाम was 3 cells to tmux 3.4, 2 to the
+    app, so its name was not padded enough and the screen diff wrote its new
+    digits 3 cells off."""
+
+    async def test_each_row_shows_its_own_digits(self) -> None:
+        """Each row lines up with the plain one, and shows its new percentage
+        and speed once they change."""
+        names = [*SPACED, "plain-name.bin"]
+        column = max(map(_tmux_cells, names))
+        played = _Played(_Tmux(80, 24))
+
+        def running(downloaded: int, speed: float) -> tuple[DownloadView, ...]:
+            return tuple(
+                replace(_thumbs(downloaded, speed, name), id=i)
+                for i, name in enumerate(names, 1)
+            )
+
+        async with played.running(list(running(132, 12.3 * 1024))):
+            await played.until(lambda drawn: "Downloads: 4" in drawn)
+            played.dashboard.state.publish(
+                replace(
+                    played.dashboard.state.snapshot,
+                    downloads=running(457, 1023.9 * 1024),
+                )
+            )
+            lines = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+
+        end = " downloading #########-----------  45.7% 1023.9 KB/s"
+        rows = [
+            f"  #{i:<4} {name}{' ' * (column - _tmux_cells(name))}{end}"
+            for i, name in enumerate(names, 1)
+        ]
+        assert lines[3:8] == [*rows, "Downloads: 4"]
+        cells = played.terminal.cells[3:7]
+        assert [_column(line, end) for line in cells] == [8 + column] * 4
+
+    @pytest.mark.parametrize("name", SPACED)
+    def test_its_name_is_measured_and_cut_as_tmux_draws_it(self, name: str) -> None:
+        """Its column is as wide as tmux 3.4 draws it, and cut to any width,
+        with its ellipsis, it takes that width there."""
+        assert _name_column([name]) == _tmux_cells(name)
+        for width in range(1, _tmux_cells(name) + 3):
+            assert _tmux_cells(_fit(name, width)) == width, width
+
+    def test_a_letter_with_its_marks_is_one_character_of_the_screen(self) -> None:
+        """In the cells tmux 3.4 draws it in: ना 2, ကော, with 2 marks, 3. Both
+        count their cells alike, so no cell is written at its own column."""
+        line = _lines(Console(), Text("aनाbကောc"), 12)
+
+        cells, escapes = _laid(line[0], 12)
+
+        assert [(cell.char, cell.width) for cell in cells[:8]] == [
+            ("a", 1),
+            ("ना", 2),
+            ("", 0),
+            ("b", 1),
+            ("ကော", 3),
+            ("", 0),
+            ("", 0),
+            ("c", 1),
+        ]
+        assert escapes == {}
+
+    async def test_the_input_line_shows_it(self) -> None:
+        """Typed, then Home and Z: Z goes at the line's start. The cursor went
+        3 cells right of it, so the line read ``dowZdownload ...``."""
+        url = "download http://127.0.0.1:18996/f/" + SPACED[0]
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith(".bin"))
+            typed_at = played.terminal.x
+            bin_at = _column(played.terminal.cells[23], ".bin")
+            played.pipe.send_text(HOME + "Z")
+            shown = await played.until(lambda drawn: drawn[-1].startswith("Z"))
+            shown_at = played.terminal.x
+
+        assert typed[-1] == url
+        assert typed_at - 4 == bin_at == _tmux_cells(url) - 4
+        assert (shown[-1], shown_at) == ("Z" + url, 1)

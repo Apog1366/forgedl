@@ -223,7 +223,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   rows move, also in a terminal that draws flags in other cells than counted or joins
   a flag written beside another, as tmux 3.4 does (#157). A row whose name has an
   emoji with a skin tone shows its own text as its speed changes and after a resize
-  (#157).
+  (#157). A row whose name has a spacing vowel sign, as in Hindi (ा ि ी) or Sinhala
+  (ා), lines up with the others and shows its own percentage and speed in tmux 3.4,
+  which gives each such sign a cell, and so does the input line (#171).
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
   A text with flags shows as typed, with no old text after it, also in tmux 3.4,
@@ -233,7 +235,10 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   others (👨‍💻 🏳️‍🌈) and a keycap (1️⃣) (#169). Left, Right, Backspace and Delete take
   an emoji with its skin tone, what a zero-width joiner joins to it or its keycap mark
   as one character, so a letter typed after Left never goes between ☝ and its skin
-  tone, and Backspace after ☝🏽 deletes it whole (#169).
+  tone, and Backspace after ☝🏽 deletes it whole (#169). A letter a zero-width joiner
+  joins after a virama in Indic text, as क्‍ष, shows whole there, in the rows and in
+  `info`. Left, Right, Backspace and Delete take a letter with the signs on it, as
+  कि, क् or क्‍ष, as one character, so Backspace after कि deletes it whole (#171).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
@@ -279,11 +280,32 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # (_join_seconds), and the emoji takes the cells Rich counts, with a cell after
 # it where its first emoji is 1 cell, as 🏳️ is (_emoji).
 #
+# A ZWJ joins letters too: in Indic text it follows a virama, a sign of no cell,
+# as in क्‍ष, ශ්‍රී and ന്‍. Rich 15 counts क्‍ष as 1 cell, and tmux 3.4 draws it
+# in 1, but what the ZWJ joins on was carried in a class of the virama's cell,
+# which prompt_toolkit merges into the cell before it, and the class was lost: a
+# download kept as क्‍ष-hindi.bin read क्-hindi.bin (#171). So a character takes
+# each character of no cell after it (_characters), and the class goes on क.
+# tmux 3.4 joins no printable ASCII character after a ZWJ, as it writes one
+# through a path of its own: ന്‍x is 2 cells there, 1 to Rich 15, and carried in
+# the class of ന's cell the x went under the cell after it. So a ZWJ joins no
+# such character to a character of the screen (_EMOJI), and the names are
+# measured and cut by the cells tmux 3.4 draws them in (_cell_len).
+#
 # A character of 1 cell with VS16 after it, as ❤️ or ♀️, is 2 cells to Rich 15
 # and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin tone, the
 # cell after it, written at its counted column, went into its second cell:
 # a download named 👍🏽❤️love.bin read 👍🏽❤️ ove.bin. So it takes a cell after it
 # too (_emoji), as ☝🏽 does. Rich 13 counts VS16 as no cell: there ❤️ takes 1.
+#
+# A spacing mark, as the vowel signs ा ि ी (Hindi) and ා (Sinhala), is 1 cell to
+# the C library and tmux 3.4, none to Rich 15 and prompt_toolkit; Rich 13 counts
+# it as the C library does. So नाम was 3 cells to tmux 3.4 and 2 to the app: the
+# row of a download named नाम-हिंदी.bin had its columns 3 cells right of a plain
+# row's, and the screen diff wrote its new digits 3 cells off (#171). So a
+# letter with a spacing mark takes the cells tmux 3.4 draws it in (_cell_len):
+# the names are measured and cut so (_name_column, _fit), and a cell is put
+# after it for each of its marks, which the screen joins to it (_emoji).
 #
 # A run of regional indicators pairs into flags from its start in the text,
 # and a line's edge may cut it between a flag's two: where a word too long
@@ -326,10 +348,17 @@ _TONE = "[" + "".join(sorted(_SKIN_TONES)) + "]"
 # VS16 between, as widened.
 _TONED_BASE = re.compile(f"{_BASE}(?={_TONE}(?!{_ZWJ}))")
 _WIDENED = re.compile(f"({_BASE}){_VS16}({_TONE})")
+# What tmux 3.4 joins after a ZWJ: any character but a printable ASCII one.
+_JOINS = "[^ -~]"
 # An emoji with what goes with it: each VS16, skin tone and keycap mark after
 # it, and each character a ZWJ joins to it, with theirs. Ended at its VS16, a
-# keycap's mark went into the cell put after it, which held nothing (#169).
-_EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_KEYCAP}|{_ZWJ}.)*", re.S)
+# keycap's mark went into the cell put after it, which held nothing (#169). A
+# character of the screen takes each character of no cell after it as well
+# (_characters).
+_EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_KEYCAP}|{_ZWJ}{_JOINS})*", re.S)
+# A ZWJ and the printable ASCII character after it, which tmux 3.4 does not
+# join to the character before (_cell_len).
+_UNJOINED = re.compile(f"{_ZWJ}([ -~])")
 # The class of the cell after an emoji that takes a cell more than
 # prompt_toolkit counts (_emoji), which is its second cell.
 _EMOJI_SECOND = "class:emoji-second"
@@ -355,6 +384,31 @@ def _widened(text: str) -> str:
     return _TONED_BASE.sub(
         lambda found: found[0] + _VS16 if _vs16_widens(found[0]) else found[0], text
     )
+
+
+@cache
+def _spacing(char: str) -> int:
+    """The cells the C library and tmux 3.4 give ``char`` if it is a spacing
+    mark, as the vowel signs ा and ා: 1, or 2 for a wide one; else 0."""
+    if unicodedata.category(char) != "Mc":
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+def _cell_len(text: str) -> int:
+    """The cells tmux 3.4 draws ``text`` in, as the app lays it out: those Rich
+    counts in it, widened (:func:`_widened`); those of each printable ASCII
+    character after a ZWJ, which tmux 3.4 does not join to the character
+    before and Rich 15 counts as joined (:data:`_UNJOINED`); and those of each
+    spacing mark that Rich counts as fewer (:func:`_spacing`): Rich 15 counts
+    none, Rich 13 as the C library does."""
+    cells = cell_len(_widened(text))
+    if text.isascii():
+        return cells
+    unjoined = _UNJOINED.findall(text)
+    cells += sum(cell_len(char) - cell_len(_ZWJ + char) for char in unjoined)
+    marks = [char for char in text if _spacing(char)]
+    return cells + sum(max(0, _spacing(char) - cell_len(char)) for char in marks)
 
 
 def _widened_text(content: Text) -> Text:
@@ -390,31 +444,54 @@ class _Emoji:
     pads: int
 
 
+def _characters(text: str) -> Iterator[tuple[int, int]]:
+    """Where each character of ``text`` starts and ends as the screen shows it:
+    an emoji with what goes with it (:data:`_EMOJI`), and each character of no
+    cell after it (:func:`_cells`), as a virama (्) or an accent that combines,
+    which prompt_toolkit's window merges into its cell, with what a ZWJ after
+    it joins on: क्‍ष is one (#171)."""
+    start = 0
+    while start < len(text):
+        end = _EMOJI.match(text, start).end()
+        while end < len(text) and not _cells(text[end]):
+            end = _EMOJI.match(text, end).end()
+        yield start, end
+        start = end
+
+
 def _emoji(text: str) -> list[_Emoji]:
     """Each emoji in ``text`` that Rich counts, widened as :func:`_widened`
     widens it, in other cells than prompt_toolkit, and how it takes the cells
-    Rich counts. The text may be widened already.
+    Rich counts (:func:`_cell_len`). The text may be widened already.
 
     * ☝🏽 is 2 cells to Rich 15, 1 to prompt_toolkit, and so is ❤️, a
       character of 1 cell with VS16: a cell is put after it.
     * 👨‍💻 is 2 cells to Rich 15, 4 to prompt_toolkit, which counts each emoji
       a ZWJ joins (🏳️‍🌈 and ❤️‍🔥 3, a family of three 6): what its first ZWJ
       joins on is not counted, and a cell is put after it where its first
-      emoji is 1 cell, as 🏳️.
+      emoji is 1 cell, as 🏳️. So with क्‍ष, 1 cell to Rich 15, 2 to
+      prompt_toolkit: what its ZWJ joins on, ‍ष, is not counted.
+    * A letter with a spacing mark, as ना, is counted as the cells tmux 3.4
+      draws it in, 2 (:func:`_cell_len`), and prompt_toolkit counts 1: a cell
+      is put after it for each of its marks.
 
     An emoji a ZWJ joins others to that both count alike, as 🏋🏽‍♀️, 2 cells,
     is not one: the screen joins its characters (:func:`_join_seconds`).
     """
-    if _VS16 not in text and _ZWJ not in text and not _TONED_BASE.search(text):
+    if text.isascii() or (
+        _VS16 not in text
+        and _ZWJ not in text
+        and not _TONED_BASE.search(text)
+        and not any(map(_spacing, text))
+    ):
         return []
     found = []
-    for match in _EMOJI.finditer(text):
-        emoji = match[0]
-        rich = cell_len(_widened(emoji))
+    for start, end in _characters(text):
+        emoji = text[start:end]
+        rich = _cell_len(emoji)
         counted = sum(map(_cells, emoji))
         if len(emoji) == 1 or rich == counted:
             continue
-        start, end = match.span()
         joined = end
         if rich < counted and _ZWJ in emoji:
             joined = start + emoji.index(_ZWJ)
@@ -434,7 +511,8 @@ def _joined_class(joined: str) -> str:
 def _carrier(text: str) -> int:
     """Where in ``text``, an emoji up to its first ZWJ, is the character whose
     cell carries what the ZWJ joins on: its last of a cell or more, so what is
-    joined is written right after it."""
+    joined is written right after it and the characters of no cell merged into
+    its cell, as after the virama of क्."""
     return max((i for i, char in enumerate(text) if _cells(char)), default=0)
 
 
@@ -454,10 +532,11 @@ def _padded(line: StyleAndTextTuples) -> StyleAndTextTuples:
     """``line`` with each emoji that Rich counts in other cells than
     prompt_toolkit (:func:`_emoji`) in the cells Rich counts: what its first
     ZWJ joins on carried in the class of its cell (:func:`_written_with`), and
-    a cell after it where Rich counts more, its second cell, of the class
-    :data:`_EMOJI_SECOND`, which the screen joins to it
-    (:func:`_join_seconds`). A VS16 :func:`_widened` put in is dropped, so a
-    terminal is sent ☝🏽 as Unicode writes it."""
+    a cell after it for each cell Rich counts more, its second cell, of the
+    class :data:`_EMOJI_SECOND`, which the screen joins to it
+    (:func:`_join_seconds`); a letter with a spacing mark, as ना, likewise. A
+    VS16 :func:`_widened` put in is dropped, so a terminal is sent ☝🏽 as
+    Unicode writes it."""
     places = [_emoji(text) for _, text, *_ in line]
     if not any(places):
         return line
@@ -611,8 +690,9 @@ class _PadEmoji(Processor):
 
 def _starts(text: str) -> list[int]:
     """Where each character of ``text`` starts, an emoji with what goes with
-    it one character (:data:`_EMOJI`), and where the text ends."""
-    return [found.start() for found in _EMOJI.finditer(text)] + [len(text)]
+    it one character, and a letter with each character of no cell after it,
+    as क्‍ष (:func:`_characters`), and where the text ends."""
+    return [start for start, _ in _characters(text)] + [len(text)]
 
 
 def _left_of(text: str, i: int, count: int = 1) -> int:
@@ -699,9 +779,10 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
     * A cell with a class that carries what a ZWJ joins to its emoji, which
       prompt_toolkit did not count (:func:`_written_with`), holds it after the
       emoji, and the class is dropped: 👨‍💻 is one character of 2 cells.
-    * A cell of the class :data:`_EMOJI_SECOND` is the second cell of the
-      emoji of 1 cell before it, as ☝🏽, ❤️ or 🏳️‍🌈 (:func:`_padded`): it
-      takes 2.
+    * A cell of the class :data:`_EMOJI_SECOND` is a cell more of the
+      character before it (:func:`_padded`): the second of ☝🏽, ❤️ or 🏳️‍🌈,
+      which takes 2, and of a letter with a spacing mark, as ना; ကော, with 2
+      marks, takes 3.
     * A cell that ends with a ZWJ, which prompt_toolkit merged into it, takes
       in the character after it, as the ZWJ joins them: 🏋🏽‍♀️ takes the cells
       of 🏋🏽 and ♀️.
@@ -721,12 +802,15 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
         for x, char in row.items()
         if left < x < right and _EMOJI_SECOND in char.style.split()
     ]
-    for x in seconds:
-        emoji = row[x - 1]
-        if emoji.char.strip() and emoji.width == 1:
+    for x in sorted(seconds):
+        start = x - 1
+        while start > left and start in row and not row[start].width:
+            start -= 1
+        emoji = row.get(start)
+        if emoji is not None and emoji.char.strip() and start + emoji.width == x:
             wide = Char(emoji.char, emoji.style)
-            wide.width = 2
-            row[x - 1], row[x] = wide, Char("", emoji.style)
+            wide.width = emoji.width + 1
+            row[start], row[x] = wide, Char("", emoji.style)
     for x in sorted(x for x in row if left <= x < right):
         emoji = row[x]
         while emoji.char.endswith(_ZWJ) and emoji.width:
@@ -1775,9 +1859,12 @@ class InteractiveDashboard:
         # it as one character (_left_of, _right_of). One code point at a time,
         # Left stepped into ☝🏽, a letter typed there left the skin tone after
         # it, which tmux 3.4 draws in 2 cells of its own, and Backspace after
-        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169). A count
-        # before a key (Esc 3 Left) takes so many, and a negative one (Esc -
-        # Left) goes the other way, as prompt_toolkit's own keys do.
+        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169). They take a
+        # letter with the signs on it as one character too, as कि, क् or क्‍ष,
+        # one character of the screen (_characters): Backspace after it and
+        # Delete before it delete it with its signs (#171). A count before a
+        # key (Esc 3 Left) takes so many, and a negative one (Esc - Left) goes
+        # the other way, as prompt_toolkit's own keys do.
         @kb.add("left")
         def _(event):
             buffer = event.current_buffer
@@ -2156,9 +2243,11 @@ def _name_column(names: Iterable[str], room: int | None = None) -> int:
     A column as wide as the longest name lines the rows up (#117) without
     padding short names to the cap, which cut a running download's speed in an
     80-column terminal (#121). A wide character takes two cells, and so does an
-    emoji of 1 cell with a skin tone, as ☝🏽 (:func:`_widened`).
+    emoji of 1 cell with a skin tone, as ☝🏽 (:func:`_widened`); each name
+    takes the cells tmux 3.4 draws it in, as a spacing mark, as ा, its cell
+    (:func:`_cell_len`, #171).
     """
-    widths = (cell_len(_widened(name)) for name in names)
+    widths = (_cell_len(name) for name in names)
     width = min(FILENAME_WIDTH, max(widths, default=0))
     return width if room is None else min(width, room)
 
@@ -2170,12 +2259,30 @@ def _fit(text: str, width: int) -> str:
     A longer text is cut, with a trailing ellipsis; a shorter one is padded
     with spaces. A wide character, as in a CJK name, takes two cells, and so
     does an emoji of 1 cell with a skin tone, as ☝🏽: the text is widened as
-    its line is laid out (:func:`_widened`).
+    its line is laid out (:func:`_widened`). It takes the cells tmux 3.4 draws
+    it in, as a spacing mark, as ा, its cell (:func:`_sized`, #171).
     """
     text = _widened(text)
-    if cell_len(text) > width > 1:
-        text = set_cell_size(text, width - 1).rstrip() + "…"
-    return set_cell_size(text, width)
+    if _cell_len(text) > width > 1:
+        text = _sized(text, width - 1).rstrip() + "…"
+    return _sized(text, width)
+
+
+def _sized(text: str, width: int) -> str:
+    """``text``, widened, cut or padded with spaces to ``width`` cells as tmux
+    3.4 draws it (:func:`_cell_len`), as Rich's ``set_cell_size`` does by the
+    cells Rich counts. A text Rich counts in fewer cells, as ന്‍x or one with a
+    spacing mark, is cut before the first character that does not fit
+    (:func:`_characters`), so a letter keeps its signs."""
+    if _cell_len(text) == cell_len(text):
+        return set_cell_size(text, width)
+    kept = cells = 0
+    for start, end in _characters(text):
+        size = _cell_len(text[start:end])
+        if cells + size > width:
+            break
+        kept, cells = end, cells + size
+    return text[:kept] + " " * (width - cells)
 
 
 def run_interactive(

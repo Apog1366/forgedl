@@ -727,6 +727,9 @@ is made.
   of 4 slow downloads, waiting with 0 bytes, read `downloading ###################-
   99.0%`. A file of 0 bytes now shows 100%, as `download`'s watch does, where a
   running one showed 99.0% and a stopped one 0.0% (#169).
+- The interactive app shows a keycap (1️⃣ #️⃣ *️⃣) in a name or the input line with
+  its mark. The app wrote `1️` in 2 cells and never sent the keycap mark (U+20E3), so
+  a terminal that draws keycaps showed a bare digit (#169).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

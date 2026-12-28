@@ -1106,7 +1106,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   it, as a cell more than prompt_toolkit, and `_padded` puts the cell after it. The
   cell after a run of flags keeps the cells it takes when the run's class is put on
   it. Rich 13 counts the selector as no cell, so ❤️ takes 1 cell there, which tmux
-  3.4 draws over the cell after it.
+  3.4 draws over the cell after it. A keycap (1️⃣ #️⃣ *️⃣) is a digit, `#` or `*`,
+  the selector and the keycap mark (U+20E3): `_EMOJI` ended it at the selector, so
+  the cell after it came before the mark, which prompt_toolkit merged into that cell,
+  and `_join_seconds` emptied it. A terminal was never sent the mark, and showed a
+  bare digit in 2 cells (#169). The mark now goes with its emoji, as a skin tone does.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the

@@ -318,15 +318,18 @@ _NARROW_BASES = frozenset(
 _VS16 = "\N{VARIATION SELECTOR-16}"
 # Zero-width joiner: joins the emoji on either side of it into one.
 _ZWJ = "\N{ZERO WIDTH JOINER}"
+# The keycap mark: a digit, # or * with VS16 before it is a keycap, as 1️⃣.
+_KEYCAP = "\N{COMBINING ENCLOSING KEYCAP}"
 _BASE = "[" + "".join(sorted(_NARROW_BASES)) + "]"
 _TONE = "[" + "".join(sorted(_SKIN_TONES)) + "]"
 # One of them right before a skin tone that no ZWJ joins more to; one with
 # VS16 between, as widened.
 _TONED_BASE = re.compile(f"{_BASE}(?={_TONE}(?!{_ZWJ}))")
 _WIDENED = re.compile(f"({_BASE}){_VS16}({_TONE})")
-# An emoji with what goes with it: each VS16 and skin tone after it, and each
-# character a ZWJ joins to it, with theirs.
-_EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_ZWJ}.)*", re.S)
+# An emoji with what goes with it: each VS16, skin tone and keycap mark after
+# it, and each character a ZWJ joins to it, with theirs. Ended at its VS16, a
+# keycap's mark went into the cell put after it, which held nothing (#169).
+_EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_KEYCAP}|{_ZWJ}.)*", re.S)
 # The class of the cell after an emoji that takes a cell more than
 # prompt_toolkit counts (_emoji), which is its second cell.
 _EMOJI_SECOND = "class:emoji-second"

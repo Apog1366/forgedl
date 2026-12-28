@@ -90,6 +90,7 @@ NARROW_BASES = frozenset(
 )
 VS16 = "\N{VARIATION SELECTOR-16}"  # the character before it as an emoji
 ZWJ = "\N{ZERO WIDTH JOINER}"  # joins the emoji on either side into one
+MARK = "\N{COMBINING ENCLOSING KEYCAP}"  # makes 1️ a keycap: 1️⃣
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -254,8 +255,9 @@ class _Tmux(_Vt):
     regional indicator. An emoji that takes a skin tone takes 2 cells, also
     one Unicode counts as 1, as ☝.
 
-    VS16 and a ZWJ go into the character that ends right before the cursor,
-    whatever moved the cursor there, and are dropped where none does. VS16
+    VS16, a ZWJ and a keycap mark go into the character that ends right
+    before the cursor, whatever moved the cursor there, and are dropped where
+    none does. VS16
     makes a character of 1 cell take 2, as ❤️, over the cell after it. A ZWJ
     joins the character after it into the one before, which keeps its cells:
     🏋🏽‍♀️ takes the 2 of 🏋🏽, 👨‍💻 the 2 of 👨. A character holds 21 bytes at
@@ -282,7 +284,9 @@ class _Tmux(_Vt):
         ):
             super()._put(char)
             return
-        if char in (VS16, ZWJ) or (left is not None and line[left].endswith(ZWJ)):
+        if char in (VS16, ZWJ, MARK) or (
+            left is not None and line[left].endswith(ZWJ)
+        ):
             if left is not None:
                 line[left] += char
                 if char == VS16 and self._width(left) == 1 and self.x < self.columns:
@@ -1157,6 +1161,108 @@ class TestAZwjEmojiOnAWideOne:
             6,
         ]
         assert list(map(shown.display_to_source, range(7))) == [0, 1, 4, 5, 6, 9, 9]
+
+
+# Line 3's keycaps: a digit, # or *, VS16 and the keycap mark.
+KEYCAPS = {name: char + VS16 + MARK for name, char in [("1", "1"), ("#", "#"), ("*", "*")]}
+
+
+def _recorded(played: _Played) -> list[str]:
+    """What the app writes to ``played``'s terminal from now on, kept."""
+    written: list[str] = []
+    play = played.terminal.play
+
+    def recorded(data: str) -> None:
+        written.append(data)
+        play(data)
+
+    played.terminal.play = recorded
+    return written
+
+
+class TestAKeycap:
+    """Line 3 of #169's QA digest: a keycap (1️⃣ #️⃣ *️⃣) in a name or the
+    input line lost its mark: the app wrote ``1️`` in 2 cells and never sent
+    U+20E3 (E2 83 A3), so a terminal that draws keycaps showed a bare digit.
+    The emoji was ended at its VS16, and the cell put after it took the mark
+    into its own, which held nothing."""
+
+    @rich_counts_vs16
+    async def test_its_row_sends_its_mark(self) -> None:
+        """``download -o '1️⃣-keycap.bin'``: its row is sent the keycap whole,
+        and lines up with a plain row's."""
+        name = KEYCAPS["1"] + "-keycap-x.bin"
+
+        def running(downloaded: int, speed: float) -> list[DownloadView]:
+            plain = _thumbs(downloaded, speed, "plain-name1.bin")
+            return [_thumbs(downloaded, speed, name), replace(plain, id=2)]
+
+        played = _Played(_Tmux(80, 24))
+        written = _recorded(played)
+        async with played.running(running(132, 12.3 * 1024)):
+            lines = await played.until(lambda drawn: "Downloads: 2" in drawn)
+
+        assert b"\xe2\x83\xa3" in "".join(written).encode()
+        end = " downloading ##------------------  13.2% 12.3 KB/s"
+        assert lines[3:5] == ["  #1    " + name + end, "  #2    plain-name1.bin" + end]
+        rows = played.terminal.cells[3:5]
+        assert [_column(line, end) for line in rows] == [8 + 15] * 2
+
+    @pytest.mark.parametrize("keycap", KEYCAPS.values(), ids=list(KEYCAPS))
+    def test_it_is_one_character_with_its_mark(self, keycap: str) -> None:
+        """On the screen, its mark in its cell, in the cells Rich counts: 2
+        since Rich 15, 1 to Rich 13, which counts VS16 as no cell."""
+        counted = cell_len(keycap)
+        line = _lines(Console(), Text("a" + keycap + "b"), 6)
+
+        cells, _ = _laid(line[0], 6)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 2]] == [
+            ("a", 1),
+            (keycap, counted),
+            *[("", 0)] * (counted - 1),
+            ("b", 1),
+        ]
+
+    @rich_counts_vs16
+    async def test_the_input_line_sends_each_mark(self) -> None:
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + KEYCAPS["1"] + "x" + KEYCAPS["#"] + "y.bin"
+        played = _Played(_Tmux(80, 24))
+        written = _recorded(played)
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("y.bin"))
+            played.pipe.send_text("\x1b[H")  # Home
+            await _until(lambda: buffer.cursor_position == 0)
+            played.pipe.send_text("\x1b[F")  # End
+            await played.until(lambda drawn: buffer.cursor_position == len(url))
+            end_at = played.terminal.x
+
+        assert "".join(written).count(MARK) >= 2
+        assert typed[-1] == url
+        line = played.terminal.cells[23]
+        assert _column(line, "x") == len(start) + 2
+        assert _column(line, "y.bin") == len(start) + 5
+        assert end_at == len(start) + 10
+
+    @rich_counts_vs16
+    def test_the_cell_put_after_it_is_after_its_mark(self) -> None:
+        fragments = [("", "a" + KEYCAPS["*"] + "b")]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        shown = _PadEmoji().apply_transformation(ti)
+
+        assert [(style.split(), text) for style, text, *_ in shown.fragments] == [
+            ([], "a"),
+            ([], "*"),
+            ([], VS16),
+            ([], MARK),
+            ([_EMOJI_SECOND], " "),
+            ([], "b"),
+        ]
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

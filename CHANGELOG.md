@@ -714,6 +714,14 @@ is made.
   `🇯🇵❤️tokyo.bin` and `🏋🏽♀️-lift.bin` read `👍🏽❤️ ove.bin`, `🇯🇵❤️ okyo.bin`
   and `🏋🏽♀️ lift.bin`. Such an emoji now takes 2 cells, also in the input line; with
   Rich 13, which counts it as 1 cell, it still takes 1 (#167).
+- The interactive app shows the row of a download named with an emoji that a
+  zero-width joiner makes on an emoji of 2 cells or joined to one (👨‍💻 🏳️‍🌈 ❤️‍🔥 👨‍👩‍👧),
+  as `download -o` keeps it, with its own percentage and speed. Rich 15 and tmux 3.4
+  count such an emoji as 2 cells, and the app counted each emoji in it, 3 to 6 cells:
+  at 80x24 in tmux 3.4 its row showed old digits, as `71.4%39177 0B/s`. It now takes
+  the 2 cells Rich counts, also in the input line, and the text after it is written at
+  its own columns, so a family of four (👨‍👩‍👧‍👦), which tmux 3.4 draws in 4 cells, lines
+  up too (#169).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

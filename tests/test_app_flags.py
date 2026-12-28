@@ -258,19 +258,30 @@ class _Tmux(_Vt):
     whatever moved the cursor there, and are dropped where none does. VS16
     makes a character of 1 cell take 2, as ❤️, over the cell after it. A ZWJ
     joins the character after it into the one before, which keeps its cells:
-    🏋🏽‍♀️ takes the 2 of 🏋🏽.
+    🏋🏽‍♀️ takes the 2 of 🏋🏽, 👨‍💻 the 2 of 👨. A character holds 21 bytes at
+    most: what would make it more is drawn apart, so a family of four
+    (👨‍👩‍👧‍👦, 25 bytes) takes 4 cells, its boy apart.
     """
 
     WIDE = NARROW_BASES
 
     # The regional indicators a character holds at most.
     MOST = 5
+    # The bytes a character holds at most.
+    BYTES = 21
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows, flag=2)
 
     def _put(self, char: str) -> None:
         line, left = self.cells[self.y], self._left()
+        if (
+            left is not None
+            and line[left].endswith(ZWJ)
+            and len((line[left] + char).encode()) > self.BYTES
+        ):
+            super()._put(char)
+            return
         if char in (VS16, ZWJ) or (left is not None and line[left].endswith(ZWJ)):
             if left is not None:
                 line[left] += char
@@ -979,6 +990,173 @@ class TestAnEmojiWithVs16:
         assert _tag(cells[2]) == _tag(cells[0])
         assert escapes[2] == "\x1b[3G"
         assert escapes[counted + 2] == f"\x1b[{counted + 3}G"
+
+
+TECHNOLOGIST = "\U0001f468" + ZWJ + "\U0001f4bb"  # 👨‍💻: a man and a laptop
+RAINBOW = "\U0001f3f3" + VS16 + ZWJ + "\U0001f308"  # 🏳️‍🌈: a white flag, a rainbow
+FIRE = HEART + ZWJ + "\U0001f525"  # ❤️‍🔥: a heart and a fire
+FAMILY = "\U0001f468" + ZWJ + "\U0001f469" + ZWJ + "\U0001f467"  # 👨‍👩‍👧
+# Line 1's emoji: on an emoji of 2 cells, or joined to one.
+WIDE_ZWJ = {
+    "technologist": TECHNOLOGIST,
+    "rainbow flag": RAINBOW,
+    "heart on fire": FIRE,
+    "family": FAMILY,
+    "toned technologist": "\U0001f469" + TONE + ZWJ + "\U0001f4bb",  # 👩🏽‍💻
+}
+# Rich 13 counts each emoji a ZWJ joins, as prompt_toolkit does: 👨‍💻 is 4.
+rich_joins_zwj = pytest.mark.skipif(
+    cell_len(TECHNOLOGIST) != 2, reason="Rich 13 counts each emoji a ZWJ joins"
+)
+
+
+def _joined_class(joined: str) -> str:
+    """The class that carries what a ZWJ joins to an emoji in its cell."""
+    return "class:emoji-joined-" + "-".join(f"{ord(char):x}" for char in joined)
+
+
+class TestAZwjEmojiOnAWideOne:
+    """Line 1 of #169's QA digest: a slow download whose name, kept by
+    ``download -o``, has a ZWJ emoji on an emoji of 2 cells or joined to one
+    (👨‍💻 🏳️‍🌈 ❤️‍🔥, a family) at 80x24 in tmux 3.4. Its row's percentage
+    and speed showed old digits (``71.4%39177 0B/s``): Rich 15 and tmux 3.4
+    count each as 2 cells, prompt_toolkit counted each emoji the ZWJ joins, 3
+    to 6 cells, so the screen diff wrote the new digits 1 to 4 cells off."""
+
+    @rich_joins_zwj
+    async def test_each_row_shows_its_own_digits(self) -> None:
+        """Each row lines up with the plain one, and shows its new percentage
+        and speed once they change."""
+        names = [emoji + "-long-name.bin" for emoji in WIDE_ZWJ.values()]
+        names.append("plain-name-1.bin")
+        played = _Played(_Tmux(80, 24))
+
+        def running(downloaded: int, speed: float) -> tuple[DownloadView, ...]:
+            return tuple(
+                replace(_thumbs(downloaded, speed, name), id=i)
+                for i, name in enumerate(names, 1)
+            )
+
+        async with played.running(list(running(132, 12.3 * 1024))):
+            await played.until(lambda drawn: "Downloads: 6" in drawn)
+            played.dashboard.state.publish(
+                replace(
+                    played.dashboard.state.snapshot,
+                    downloads=running(457, 1023.9 * 1024),
+                )
+            )
+            lines = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+
+        end = " downloading #########-----------  45.7% 1023.9 KB/s"
+        rows = [f"  #{i:<4} {name}{end}" for i, name in enumerate(names, 1)]
+        assert lines[3:10] == [*rows, "Downloads: 6"]
+        cells = played.terminal.cells[3:9]
+        assert [_column(line, end) for line in cells] == [8 + 16] * 6
+
+    @rich_joins_zwj
+    async def test_a_family_of_four_lines_up(self) -> None:
+        """tmux 3.4 draws 👨‍👩‍👧‍👦 in 4 cells, its boy apart: one of its
+        characters holds 21 bytes at most. Each cell after it is written at
+        its own column, so its row lines up, the boy under the text after it."""
+        four = FAMILY + ZWJ + "\U0001f466"
+        name = four + "-long-name.bin"
+
+        def running(downloaded: int, speed: float) -> tuple[DownloadView, ...]:
+            plain = _thumbs(downloaded, speed, "plain-name-1.bin")
+            return _thumbs(downloaded, speed, name), replace(plain, id=2)
+
+        played = _Played(_Tmux(80, 24))
+        async with played.running(list(running(132, 12.3 * 1024))):
+            await played.until(lambda drawn: "Downloads: 2" in drawn)
+            faster = running(457, 1023.9 * 1024)
+            played.dashboard.state.publish(
+                replace(played.dashboard.state.snapshot, downloads=faster)
+            )
+            lines = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+            drawn = played.drawn()
+
+        end = " downloading #########-----------  45.7% 1023.9 KB/s"
+        assert drawn[3] == "  #1    " + name + end
+        assert lines[3] == "  #1    " + FAMILY + ZWJ + "-long-name.bin" + end
+        assert _column(played.terminal.cells[3], end) == 8 + 16
+
+    @rich_joins_zwj
+    @pytest.mark.parametrize("emoji", WIDE_ZWJ.values(), ids=list(WIDE_ZWJ))
+    def test_it_is_one_character_of_2_cells(self, emoji: str) -> None:
+        """On the screen, in the cells Rich counts, written whole after they
+        are erased, and the cell after it at its own column. What the ZWJ
+        joins on was carried in the class of its cell, which is dropped."""
+        line = _lines(Console(), Text("a" + emoji + "b"), 8)
+
+        cells, escapes = _laid(line[0], 8)
+
+        assert [(cell.char, cell.width) for cell in cells[:4]] == [
+            ("a", 1),
+            (emoji, 2),
+            ("", 0),
+            ("b", 1),
+        ]
+        assert escapes[1] == "\x1b[2G\x1b[2X\x1b[2G"
+        assert escapes[3] == "\x1b[4G"
+        assert not any("emoji-joined" in cell.style for cell in cells)
+
+    @rich_joins_zwj
+    async def test_the_input_line_shows_each(self) -> None:
+        """Typed, then Home and End: the cursor goes back to the text's end,
+        which it was 2 to 4 cells past per emoji when prompt_toolkit counted
+        them as 3 to 6 cells."""
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + TECHNOLOGIST + "-in" + RAINBOW + "x" + FIRE + "y.bin"
+        played = _Played(_Tmux(80, 24))
+        buffer = None
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("y.bin"))
+            typed_at = played.terminal.x
+            played.pipe.send_text("\x1b[H")  # Home
+            await _until(lambda: buffer.cursor_position == 0)
+            played.pipe.send_text("\x1b[F")  # End
+            await played.until(lambda drawn: buffer.cursor_position == len(url))
+            end_at = played.terminal.x
+
+        assert typed[-1] == url
+        line = played.terminal.cells[23]
+        assert _column(line, "-in") == len(start) + 2
+        assert _column(line, "y.bin") == len(start) + 10
+        assert typed_at == end_at == len(start) + 15
+
+    @rich_joins_zwj
+    def test_what_a_zwj_joins_on_is_not_in_the_input_line_shown(self) -> None:
+        """It is carried in the class of its emoji's cell; 🏳️ is 1 cell, so a
+        cell is put after 🏳️‍🌈. The cursor after an emoji is after its cells."""
+        fragments = [("", "a" + TECHNOLOGIST + "b"), ("bold", RAINBOW)]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        shown = _PadEmoji().apply_transformation(ti)
+
+        assert [(style.split(), text) for style, text, *_ in shown.fragments] == [
+            ([], "a"),
+            ([_joined_class(TECHNOLOGIST[1:])], TECHNOLOGIST[0]),
+            ([], "b"),
+            (["bold", _joined_class(RAINBOW[2:])], RAINBOW[0]),
+            (["bold"], VS16),
+            (["bold", _EMOJI_SECOND], " "),
+        ]
+        assert list(map(shown.source_to_display, range(10))) == [
+            0,
+            1,
+            2,
+            2,
+            2,
+            3,
+            4,
+            5,
+            5,
+            6,
+        ]
+        assert list(map(shown.display_to_source, range(7))) == [0, 1, 4, 5, 6, 9, 9]
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

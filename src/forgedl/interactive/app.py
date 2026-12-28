@@ -189,14 +189,15 @@ def _cells(char: str) -> int:
 def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
     """``line`` as the lines a window ``width`` cells wide shows it in.
 
-    Rich and prompt_toolkit may count a text's cells otherwise: Rich 15
-    counts a woman technologist (👩‍💻, a woman and a laptop joined by a
-    zero-width joiner) as 2 cells, prompt_toolkit as 4. A line Rich laid out
-    at ``width`` can then be wider than the window, which wraps it before the
-    character that does not fit (#141). Split here as the window wraps it,
-    each line the window shows is counted, so the newest answer's end is not
-    pushed below the window: a name with flags did, when prompt_toolkit
-    counted a flag as 4 cells (#154).
+    Rich and prompt_toolkit may count a text's cells otherwise: Rich counts a
+    control character as no cell, prompt_toolkit shows \\x01 as ^A, 2 cells,
+    and a woman technologist (👩‍💻, a woman and a laptop joined by a
+    zero-width joiner) was 2 cells to Rich 15, 4 to prompt_toolkit, until
+    #169. A line Rich laid out at ``width`` can then be wider than the
+    window, which wraps it before the character that does not fit (#141).
+    Split here as the window wraps it, each line the window shows is counted,
+    so the newest answer's end is not pushed below the window: a name with
+    flags did, when prompt_toolkit counted a flag as 4 cells (#154).
     """
     lines: list[StyleAndTextTuples] = [[]]
     x = 0
@@ -269,11 +270,20 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # named 🏋🏽‍♀️-mine.bin had its columns 1 right of the others, and ♀️ written
 # apart went into the second cell of 🏋🏽.
 #
+# Joined to an emoji of 2 cells, or on one, a ZWJ sequence is 2 cells to Rich 15
+# and tmux 3.4 too, but prompt_toolkit counted each of its emoji: 👨‍💻 took 4
+# cells, 🏳️‍🌈 and ❤️‍🔥 3, a family of three 6, and the screen diff wrote its
+# row's new digits 1 to 4 cells off (#169). So what its first ZWJ joins on is
+# not given to prompt_toolkit's window to count: it is carried in a class of the
+# cell before (_written_with), which the screen joins to that cell
+# (_join_seconds), and the emoji takes the cells Rich counts, with a cell after
+# it where its first emoji is 1 cell, as 🏳️ is (_emoji).
+#
 # A character of 1 cell with VS16 after it, as ❤️ or ♀️, is 2 cells to Rich 15
 # and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin tone, the
 # cell after it, written at its counted column, went into its second cell:
 # a download named 👍🏽❤️love.bin read 👍🏽❤️ ove.bin. So it takes a cell after it
-# too (_pads), as ☝🏽 does. Rich 13 counts VS16 as no cell: there ❤️ takes 1.
+# too (_emoji), as ☝🏽 does. Rich 13 counts VS16 as no cell: there ❤️ takes 1.
 #
 # A run of regional indicators pairs into flags from its start in the text,
 # and a line's edge may cut it between a flag's two: where a word too long
@@ -318,8 +328,12 @@ _WIDENED = re.compile(f"({_BASE}){_VS16}({_TONE})")
 # character a ZWJ joins to it, with theirs.
 _EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_ZWJ}.)*", re.S)
 # The class of the cell after an emoji that takes a cell more than
-# prompt_toolkit counts (_pads), which is its second cell.
+# prompt_toolkit counts (_emoji), which is its second cell.
 _EMOJI_SECOND = "class:emoji-second"
+# The start of the class that carries what a ZWJ joins to the emoji of the cell
+# it is in, which prompt_toolkit did not count (_written_with): the code points'
+# numbers in hexadecimal, as class:emoji-joined-200d-1f4bb for 👨‍💻's.
+_JOINED = "class:emoji-joined-"
 
 
 @cache
@@ -360,41 +374,104 @@ def _widened_text(content: Text) -> Text:
     return widened
 
 
-def _pads(text: str) -> list[tuple[int, int]]:
-    """Where each emoji in ``text`` is that Rich counts, widened as
-    :func:`_widened` widens it, as a cell more than prompt_toolkit: ☝🏽 is 2
-    cells to Rich 15, 1 to prompt_toolkit, and so is ❤️, a character of 1
-    cell with VS16. An emoji a ZWJ joins others to, as 🏋🏽‍♀️, is counted
-    whole: 2 cells to both. The text may be widened already."""
-    if _VS16 not in text and not _TONED_BASE.search(text):
+@dataclass(frozen=True)
+class _Emoji:
+    """An emoji in a text that Rich counts in other cells than prompt_toolkit
+    (:func:`_emoji`): from ``start`` to ``end`` in the text. What is from
+    ``joined`` on (its first ZWJ, else its end) is written with it and not
+    counted; ``pads`` cells are put after it, its second cell."""
+
+    start: int
+    joined: int
+    end: int
+    pads: int
+
+
+def _emoji(text: str) -> list[_Emoji]:
+    """Each emoji in ``text`` that Rich counts, widened as :func:`_widened`
+    widens it, in other cells than prompt_toolkit, and how it takes the cells
+    Rich counts. The text may be widened already.
+
+    * ☝🏽 is 2 cells to Rich 15, 1 to prompt_toolkit, and so is ❤️, a
+      character of 1 cell with VS16: a cell is put after it.
+    * 👨‍💻 is 2 cells to Rich 15, 4 to prompt_toolkit, which counts each emoji
+      a ZWJ joins (🏳️‍🌈 and ❤️‍🔥 3, a family of three 6): what its first ZWJ
+      joins on is not counted, and a cell is put after it where its first
+      emoji is 1 cell, as 🏳️.
+
+    An emoji a ZWJ joins others to that both count alike, as 🏋🏽‍♀️, 2 cells,
+    is not one: the screen joins its characters (:func:`_join_seconds`).
+    """
+    if _VS16 not in text and _ZWJ not in text and not _TONED_BASE.search(text):
         return []
-    return [
-        found.span()
-        for found in _EMOJI.finditer(text)
-        if len(found[0]) > 1
-        and cell_len(_widened(found[0])) == sum(map(_cells, found[0])) + 1
-    ]
+    found = []
+    for match in _EMOJI.finditer(text):
+        emoji = match[0]
+        rich = cell_len(_widened(emoji))
+        counted = sum(map(_cells, emoji))
+        if len(emoji) == 1 or rich == counted:
+            continue
+        start, end = match.span()
+        joined = end
+        if rich < counted and _ZWJ in emoji:
+            joined = start + emoji.index(_ZWJ)
+            counted = sum(map(_cells, text[start:joined]))
+        pads = max(0, rich - counted)
+        if pads or joined < end:
+            found.append(_Emoji(start, joined, end, pads))
+    return found
+
+
+def _joined_class(joined: str) -> str:
+    """The class that carries ``joined``, what a ZWJ joins to an emoji, in the
+    cell of the emoji (:data:`_JOINED`)."""
+    return _JOINED + "-".join(f"{ord(char):x}" for char in joined)
+
+
+def _carrier(text: str) -> int:
+    """Where in ``text``, an emoji up to its first ZWJ, is the character whose
+    cell carries what the ZWJ joins on: its last of a cell or more, so what is
+    joined is written right after it."""
+    return max((i for i, char in enumerate(text) if _cells(char)), default=0)
+
+
+def _written_with(style: str, text: str, joined: str) -> StyleAndTextTuples:
+    """``text``, an emoji up to its first ZWJ, in ``style``, with ``joined``,
+    what that ZWJ joins on, carried in the class of its cell (:func:`_carrier`,
+    :func:`_joined_class`): prompt_toolkit's window does not count it, and the
+    screen writes it in that cell (:func:`_join_seconds`)."""
+    if not joined:
+        return [(style, text)]
+    i = _carrier(text)
+    written = [(style, text[:i])] if i else []
+    return [*written, (f"{style} {_joined_class(joined)}", text[i:])]
 
 
 def _padded(line: StyleAndTextTuples) -> StyleAndTextTuples:
-    """``line`` with a cell after each emoji that Rich counts as a cell more
-    than prompt_toolkit (:func:`_pads`): its second cell, of the class
+    """``line`` with each emoji that Rich counts in other cells than
+    prompt_toolkit (:func:`_emoji`) in the cells Rich counts: what its first
+    ZWJ joins on carried in the class of its cell (:func:`_written_with`), and
+    a cell after it where Rich counts more, its second cell, of the class
     :data:`_EMOJI_SECOND`, which the screen joins to it
     (:func:`_join_seconds`). A VS16 :func:`_widened` put in is dropped, so a
     terminal is sent ☝🏽 as Unicode writes it."""
-    places = [_pads(text) for _, text, *_ in line]
+    places = [_emoji(text) for _, text, *_ in line]
     if not any(places):
         return line
     padded: StyleAndTextTuples = []
-    for (style, text, *_), spans in zip(line, places, strict=True):
+    for (style, text, *_), emoji in zip(line, places, strict=True):
         start = 0
-        for begin, end in spans:
-            emoji = _WIDENED.sub(r"\1\2", text[begin:end])
-            padded += [
-                (style, text[start:begin] + emoji),
-                (f"{style} {_EMOJI_SECOND}", " "),
-            ]
-            start = end
+        for found in emoji:
+            head = _WIDENED.sub(r"\1\2", text[found.start : found.joined])
+            shown = _written_with(style, head, text[found.joined : found.end])
+            before = text[start : found.start]
+            if shown[0][0] == style:
+                shown[0] = (style, before + shown[0][1])
+            elif before:
+                shown.insert(0, (style, before))
+            padded += shown
+            padded += [(f"{style} {_EMOJI_SECOND}", " ")] * found.pads
+            start = found.end
         padded.append((style, text[start:]))
     return padded
 
@@ -479,30 +556,63 @@ class _MarkSeconds(Processor):
 
 
 class _PadEmoji(Processor):
-    """Puts a cell after each emoji in the input line's text that Rich counts
-    as a cell more than prompt_toolkit (:func:`_pads`), in its style, as
-    :func:`_padded` does in the output area: its second cell, which the screen
-    joins to it (:func:`_join_seconds`), so ☝🏽 and ❤️ take the 2 cells tmux
-    3.4 draws them in. The cursor after the emoji is after that cell."""
+    """Gives each emoji in the input line's text that Rich counts in other
+    cells than prompt_toolkit (:func:`_emoji`) the cells Rich counts, as
+    :func:`_padded` does in the output area, so ☝🏽, ❤️ and 👨‍💻 take the 2
+    cells tmux 3.4 draws them in: what its first ZWJ joins on is not in the
+    line shown, but carried in the class of its cell (:func:`_written_with`),
+    and a cell is put after it where Rich counts more, in its style, its
+    second cell, which the screen joins to it (:func:`_join_seconds`). The
+    cursor after the emoji is after that cell."""
 
     def apply_transformation(self, ti: TransformationInput) -> Transformation:
         fragments = explode_text_fragments(ti.fragments)
         text = "".join(text for _, text, *_ in fragments)
-        ends = [end for _, end in _pads(text)]
-        if not ends:
+        emoji = _emoji(text)
+        if not emoji:
             return Transformation(fragments)
-        padded: StyleAndTextTuples = []
-        for i, (style, char, *rest) in enumerate(fragments, 1):
-            padded.append((style, char, *rest))
-            if i in ends:
-                padded.append((f"{style} {_EMOJI_SECOND}", " "))
-        # Where each cell put in is on the line shown.
-        seconds = [end + n for n, end in enumerate(ends)]
+        hidden: set[int] = set()
+        carried: dict[int, str] = {}
+        for found in emoji:
+            if found.joined < found.end:
+                hidden.update(range(found.joined, found.end))
+                head = text[found.start : found.joined]
+                joined = text[found.joined : found.end]
+                carried[found.start + _carrier(head)] = _joined_class(joined)
+        pads = {found.end: found for found in emoji if found.pads}
+        # The line shown, where each character of the text is on it, and
+        # which character of the text each of its own is: a cell put in is
+        # the character after its emoji's.
+        shown: StyleAndTextTuples = []
+        to_shown: list[int] = []
+        to_text: list[int] = []
+        for i in range(len(fragments) + 1):
+            if i in pads:
+                style = fragments[pads[i].start][0]
+                shown += [(f"{style} {_EMOJI_SECOND}", " ")] * pads[i].pads
+                to_text += [i] * pads[i].pads
+            to_shown.append(len(shown))
+            if i < len(fragments) and i not in hidden:
+                style, char, *rest = fragments[i]
+                if i in carried:
+                    style = f"{style} {carried[i]}"
+                shown.append((style, char, *rest))
+                to_text.append(i)
+        to_text.append(len(fragments))
         return Transformation(
-            padded,
-            source_to_display=lambda i: i + bisect_right(ends, i),
-            display_to_source=lambda i: i - bisect_left(seconds, i),
+            shown,
+            source_to_display=partial(_moved, to_shown),
+            display_to_source=partial(_moved, to_text),
         )
+
+
+def _moved(places: list[int], i: int) -> int:
+    """Where ``i`` goes by ``places``, the place of each index from 0 on; an
+    index past them goes as far past the last place."""
+    last = len(places) - 1
+    if i > last:
+        return places[last] + i - last
+    return places[i] if i >= 0 else i
 
 
 def _flagged(char: Char) -> bool:
@@ -522,6 +632,14 @@ def _toned(char: Char) -> bool:
     return not _SKIN_TONES.isdisjoint(char.char)
 
 
+def _joined(char: Char) -> bool:
+    """Whether a screen's cell holds an emoji a ZWJ joins others to, as 👨‍💻:
+    a terminal may draw it in other cells than counted. tmux 3.4 draws a
+    family of four (👨‍👩‍👧‍👦) in 4, its last emoji apart: one of its cells
+    holds 21 bytes at most."""
+    return _ZWJ in char.char
+
+
 def _lone_tone(char: Char) -> bool:
     """Whether a screen's cell holds a skin tone of its own, not merged into
     the emoji before it: Rich 13 counts one as 2 cells."""
@@ -533,12 +651,26 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
     of the screen in the cells counted, as prompt_toolkit puts a wide
     character:
 
+    * A cell with a class that carries what a ZWJ joins to its emoji, which
+      prompt_toolkit did not count (:func:`_written_with`), holds it after the
+      emoji, and the class is dropped: 👨‍💻 is one character of 2 cells.
     * A cell of the class :data:`_EMOJI_SECOND` is the second cell of the
-      emoji of 1 cell before it, as ☝🏽 or ❤️ (:func:`_padded`): it takes 2.
+      emoji of 1 cell before it, as ☝🏽, ❤️ or 🏳️‍🌈 (:func:`_padded`): it
+      takes 2.
     * A cell that ends with a ZWJ, which prompt_toolkit merged into it, takes
       in the character after it, as the ZWJ joins them: 🏋🏽‍♀️ takes the cells
       of 🏋🏽 and ♀️.
     """
+    for x, char in list(row.items()):
+        if left <= x < right and _JOINED in char.style:
+            classes = char.style.split()
+            joined = next(part for part in classes if part.startswith(_JOINED))
+            classes.remove(joined)
+            codes = joined[len(_JOINED) :].split("-")
+            text = char.char + "".join(chr(int(code, 16)) for code in codes)
+            emoji = Char(text, " ".join(classes))
+            emoji.width = char.width
+            row[x] = emoji
     seconds = [
         x
         for x, char in row.items()
@@ -570,22 +702,24 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
 
 
 def _anchor_flags(screen: Screen, area: WritePosition) -> None:
-    """Make the terminal show the flags and skin tones of the lines in
-    ``area`` of ``screen`` where prompt_toolkit counts them, however it draws
-    them.
+    """Make the terminal show the flags, skin tones and emoji a ZWJ joins of
+    the lines in ``area`` of ``screen`` where prompt_toolkit counts them,
+    however it draws them.
 
-    In each line, from its first regional indicator or skin tone on:
+    In each line, from its first regional indicator, skin tone or ZWJ on:
 
     * Each cell is written after a zero-width escape that moves the cursor to
       its column (CHA), so the cursor is where prompt_toolkit counts it, also
-      past a flag or a 👍🏽 the terminal drew in other cells than counted.
+      past a flag, a 👍🏽 or a 👨‍👩‍👧‍👦 the terminal drew in other cells than
+      counted.
     * A run of regional indicators, paired into flags from its start, is
       written from its last flag to its first (:func:`_write_backwards`), so
       no flag is written beside another's regional indicators, which tmux 3.4
-      would join it into. A cell with a skin tone is a run of its own, taking
-      its second cell first where it has one (:func:`_join_seconds`); a skin
-      tone in a cell of its own (:func:`_lone_tone`) is a run with the
-      character before it, from which the line's anchored cells start.
+      would join it into. A cell with a skin tone or a ZWJ (:func:`_joined`)
+      is a run of its own, taking its second cell first where it has one
+      (:func:`_join_seconds`); a skin tone in a cell of its own
+      (:func:`_lone_tone`) is a run with the character before it, from which
+      the line's anchored cells start.
     * A run that starts with a flag's second regional indicator (:func:`_second`),
       its first cut off by the line's edge, starts at the next: that one is
       written as a blank cell, since tmux 3.4 draws a regional indicator
@@ -602,7 +736,7 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
         flags = [
             x
             for x, char in row.items()
-            if left <= x < right and (_flagged(char) or _toned(char))
+            if left <= x < right and (_flagged(char) or _toned(char) or _joined(char))
         ]
         if not flags:
             continue
@@ -619,7 +753,7 @@ def _anchor_flags(screen: Screen, area: WritePosition) -> None:
         while i < len(cells):
             end = i
             char = row[cells[i]]
-            if _toned(char):
+            if _toned(char) or _joined(char):
                 end += 1
             elif (
                 i + 1 < len(cells)
@@ -727,9 +861,9 @@ def _drop_strays(screen: Screen, area: WritePosition) -> None:
 
 
 class _FlagWindow(Window):
-    """A window whose flags and skin tones the terminal shows where
-    prompt_toolkit counts them (:func:`_anchor_flags`), with no character of
-    no cell left after a line's text (:func:`_drop_strays`)."""
+    """A window whose flags, skin tones and emoji a ZWJ joins the terminal
+    shows where prompt_toolkit counts them (:func:`_anchor_flags`), with no
+    character of no cell left after a line's text (:func:`_drop_strays`)."""
 
     def write_to_screen(
         self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
@@ -1036,7 +1170,11 @@ class _InputLine(_FlagWindow):
         self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
     ) -> None:
         text = self._buffer.document.current_line
-        needed = get_cwidth(text) + len(_pads(text)) + 1
+        # The cells of the line shown (_PadEmoji), and the cursor's after it.
+        needed = 1 + get_cwidth(text) + sum(
+            found.pads - get_cwidth(text[found.joined : found.end])
+            for found in _emoji(text)
+        )
         overflow = max(0, needed - write_position.width)
         self.horizontal_scroll = min(self.horizontal_scroll, overflow)
         super().write_to_screen(

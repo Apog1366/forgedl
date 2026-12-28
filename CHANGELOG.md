@@ -751,6 +751,13 @@ is made.
   in tmux 3.4 the row of a slow download named `नाम-हिंदी.bin` had its columns 3
   cells right of a plain row's and read `downloadin# #------------------11
   58.228658.6 KB/s`. Each sign now takes its cell, also in the input line (#171).
+- The interactive app's Ctrl+B, Ctrl+F and Ctrl+D, prompt_toolkit's Emacs keys, take
+  an emoji with its skin tone, what a zero-width joiner joins to it or its keycap
+  mark, and a letter with the signs on it, as one character, as Left, Right and
+  Delete do, with a count before them too. They stepped one code point: at 80x24 in
+  tmux 3.4, `abc☝🏽defghi` typed, Ctrl+B 7 times and Z typed read `abc☝Zd fghi`
+  until a resize, Ctrl+D between ☝ and its skin tone deleted the tone only, and
+  Ctrl+B into 👨‍💻 then a letter typed split it (#171).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

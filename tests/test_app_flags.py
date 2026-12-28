@@ -1407,6 +1407,84 @@ class TestTheCursorStepsOverAnEmoji:
         assert shown[-1] == text.replace(POINTING, POINTING + blank)
 
 
+C_B, C_F, C_D, ESC_2 = "\x02", "\x06", "\x04", "\x1b2"
+TONED, JOINED = "abc" + POINTING + "def", "x" + TECHNOLOGIST + "y"
+
+
+def _as_tmux_shows(text: str) -> str:
+    """``text`` in the input line as tmux 3.4 shows it: a blank cell after ☝🏽
+    and 👨‍💻 for each cell Rich counts past the 2 tmux 3.4 draws them in."""
+    text = text.replace(POINTING, POINTING + " " * (_toned_cells() - 2))
+    blank = " " * (cell_len(TECHNOLOGIST) - 2)
+    return text.replace(TECHNOLOGIST, TECHNOLOGIST + blank)
+
+
+class TestTheEmacsKeysStepOverAnEmoji:
+    """Line 2 of #171's QA digest: prompt_toolkit's Emacs keys C-b, C-f and
+    C-d still stepped one code point at a time, where Left, Right and Delete
+    took ☝🏽 whole (#169). At 80x24 in tmux 3.4, ``abc☝🏽defghi`` typed, C-b 7
+    times and Z typed read ``abc☝Zd fghi`` until a resize; C-d between ☝ and
+    its skin tone deleted the tone only, and C-b into 👨‍💻 and a letter typed
+    split it (``x👨Q‍💻y``)."""
+
+    async def test_the_issues_way_to_see_it(self) -> None:
+        """C-b 7 times goes before ☝🏽, so Z goes there."""
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text("abc" + POINTING + "defghi")
+            await played.until(lambda drawn: drawn[-1].endswith("defghi"))
+            played.pipe.send_text(C_B * 7 + "Z")
+            typed = await played.until(lambda drawn: "Z" in drawn[-1])
+            typed_at = played.terminal.x
+
+        assert buffer.text == "abcZ" + POINTING + "defghi"
+        assert typed[-1] == _as_tmux_shows(buffer.text)
+        assert typed_at == 4
+
+    @pytest.mark.parametrize(
+        ("typed", "keys", "text"),
+        [
+            (TONED, C_B * 4 + C_D, "abcdef"),
+            (TONED, HOME + C_F * 4 + "Z", "abc" + POINTING + "Zdef"),
+            (JOINED, C_B * 2 + "Q", "xQ" + TECHNOLOGIST + "y"),
+            (JOINED, HOME + C_F * 2 + "Q", "x" + TECHNOLOGIST + "Qy"),
+            ("aकिb", C_B * 2 + C_D, "ab"),
+            (TONED, HOME + C_F * 3 + ESC_2 + C_D, "abcef"),
+            (TONED, C_B * 4 + ESC_MINUS + C_B + "Z", "abc" + POINTING + "Zdef"),
+        ],
+        ids=[
+            "c-d",
+            "c-f",
+            "c-b into a zwj emoji",
+            "c-f over a zwj emoji",
+            "c-d before a letter with its sign",
+            "c-d by 2",
+            "c-b by -1",
+        ],
+    )
+    async def test_each_takes_it_whole(
+        self, typed: str, keys: str, text: str
+    ) -> None:
+        """C-b, C-f and C-d take ☝🏽, 👨‍💻 and कि whole, as Left, Right and
+        Delete do, with a count before them too. C-b 4 times and C-d left
+        ``abc☝def``, C-b twice and Q read ``x👨‍Q💻y``, and C-d before कि
+        deleted only क."""
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text != typed)
+            shown = await played.until(lambda drawn: drawn[-1] == buffer.text)
+
+        assert buffer.text == text
+        assert shown[-1] == _as_tmux_shows(text)
+
+
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:
     """A line of ``fragments`` as a flag window ``width`` cells wide puts it
     on a screen: its cells and the escapes written before them."""

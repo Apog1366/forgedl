@@ -1864,8 +1864,13 @@ class InteractiveDashboard:
         # one character of the screen (_characters): Backspace after it and
         # Delete before it delete it with its signs (#171). A count before a
         # key (Esc 3 Left) takes so many, and a negative one (Esc - Left) goes
-        # the other way, as prompt_toolkit's own keys do.
+        # the other way, as prompt_toolkit's own keys do. Its Emacs keys
+        # Ctrl+B, Ctrl+F and Ctrl+D do what Left, Right and Delete do: one
+        # code point at a time, Ctrl+B stepped into ☝🏽 as Left did, and Ctrl+D
+        # between ☝ and its skin tone deleted the tone only (#171). Ctrl+H is
+        # Backspace.
         @kb.add("left")
+        @kb.add("c-b")
         def _(event):
             buffer = event.current_buffer
             buffer.cursor_position = _left_of(
@@ -1873,6 +1878,7 @@ class InteractiveDashboard:
             )
 
         @kb.add("right")
+        @kb.add("c-f")
         def _(event):
             buffer = event.current_buffer
             buffer.cursor_position = _right_of(
@@ -1885,6 +1891,7 @@ class InteractiveDashboard:
             _delete_to(buffer, _left_of(buffer.text, buffer.cursor_position, event.arg))
 
         @kb.add("delete")
+        @kb.add("c-d")
         def _(event):
             buffer = event.current_buffer
             _delete_to(

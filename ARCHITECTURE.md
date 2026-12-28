@@ -1097,7 +1097,12 @@ loop, prompt_toolkit's, and starts no thread beside it:
   and the cursor was 2 cells after its end. Where its scroll hides a flag's first
   regional indicator, the flags after it pair as the text does (`_MarkSeconds`);
   paired from the cut, `🇯🇵🇫🇷🇩🇪` and 24 letters typed at 30 columns read
-  `🇵🇫🇷🇩 abc...` in tmux 3.4.
+  `🇵🇫🇷🇩 abc...` in tmux 3.4. An emoji of 1 cell with a skin tone, as ☝🏽, takes 2
+  cells there too (#167): `download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin` typed at
+  80x24 read `.../f/ -in x.bin`, each erased by the cell after it. A processor
+  (`_PadEmoji`) puts the cell of the class `toned-second` after each emoji `_pads`
+  finds, which `_padded` pads in the output area too, and maps the cursor after the
+  emoji past that cell; the scroll counts it.
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

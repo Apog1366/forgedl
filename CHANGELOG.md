@@ -702,6 +702,11 @@ is made.
   column right of a slow plain download's, and a row as wide as the window wrapped its
   last cell. Such an emoji now takes the 2 cells Rich counts and tmux 3.4 draws it in
   (#167).
+- The interactive app's input line shows an emoji that Unicode counts as 1 cell with
+  a skin tone (☝🏽 ✌🏽), as the output area does. It took 2 cells in the output area
+  only: in the input line the cell after it, written at its counted column, erased it,
+  and `download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin` typed at 80x24 in tmux 3.4
+  read `.../f/ -in x.bin` (#167).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -55,6 +55,7 @@ from forgedl.interactive.app import (
     _lines,
     _MarkSeconds,
     _name_column,
+    _PadEmoji,
     _seconds,
     _widened_text,
 )
@@ -787,7 +788,71 @@ class TestASkinToneOnANarrowEmoji:
         assert content.spans == [Span(0, len(content.plain) - 2, "bold")]
 
 
-FEMALE = "♀" + VS16  # ♀️: a female sign, as an emoji
+VICTORY = "\U0000270c" + TONE  # ✌🏽: a victory hand with a skin tone
+
+
+class TestASkinToneOnANarrowEmojiTyped:
+    """Line 2 of #167's QA digest: ``download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin``
+    typed at 80x24 in tmux 3.4 read ``.../f/ -in x.bin``: the app gave ☝🏽 the
+    2 cells tmux 3.4 draws it in only in the output area, and in the input line
+    the cell after it, written at its counted column, erased it."""
+
+    async def test_the_line_shows_each(self) -> None:
+        """Rich 13 counts each as 3 cells: tmux 3.4 leaves the last blank."""
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + POINTING + "-in" + VICTORY + "x.bin"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("x.bin"))
+            typed_at = played.terminal.x
+
+        cells = _toned_cells()
+        blank = " " * (cells - 2)
+        assert typed[-1] == start + POINTING + blank + "-in" + VICTORY + blank + "x.bin"
+        line = played.terminal.cells[23]
+        assert _column(line, "-in") == len(start) + cells
+        assert _column(line, "x.bin") == len(start) + 2 * cells + 3
+        assert typed_at == len(start) + 2 * cells + 8
+
+    @pytest.mark.skipif(
+        _toned_cells() == 3, reason="Rich 13 counts ☝🏽 as prompt_toolkit does"
+    )
+    def test_a_cell_is_put_after_each(self) -> None:
+        """In the input line's text, in the style of the emoji, as its second
+        cell; the cursor after the emoji is after that cell."""
+        fragments = [("", "a" + POINTING + "b"), ("bold", VICTORY)]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        padded = _PadEmoji().apply_transformation(ti)
+
+        second = "class:toned-second"
+        assert [(style.split(), text) for style, text, *_ in padded.fragments] == [
+            ([], "a"),
+            ([], POINTING[0]),
+            ([], TONE),
+            ([second], " "),
+            ([], "b"),
+            (["bold"], VICTORY[0]),
+            (["bold"], TONE),
+            (["bold", second], " "),
+        ]
+        assert list(map(padded.source_to_display, range(7))) == [0, 1, 2, 4, 5, 6, 8]
+        assert list(map(padded.display_to_source, range(9))) == [
+            0,
+            1,
+            2,
+            3,
+            3,
+            4,
+            5,
+            6,
+            6,
+        ]
+
+
+FEMALE ="♀" + VS16  # ♀️: a female sign, as an emoji
 LIFTER = "\U0001f3cb" + TONE  # 🏋🏽: a person lifting weights, with a skin tone
 # 🏋🏽‍♀️: a woman lifting weights, with a skin tone: 🏋🏽 and ♀️ joined by a ZWJ.
 LIFTING = LIFTER + ZWJ + FEMALE

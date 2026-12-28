@@ -1108,10 +1108,12 @@ loop, prompt_toolkit's, and starts no thread beside it:
   showed `क्-hindi.bin` in its row and in `info` (#171). So a character of the screen
   takes each character of no cell after it, as a virama, an accent that combines or a
   vowel sign (`_characters`), and `_carrier` puts the class on क. `_left_of` and
-  `_right_of` split the text by the same characters. tmux 3.4 joins no printable
-  ASCII character after a ZWJ, as it writes one through a path of its own: ന്‍x is 2
-  cells there and 1 to Rich 15, and carried in the class of ന's cell its x went under
-  the cell after it. So a ZWJ joins no such character to a character of the screen
+  `_right_of` split the text by the same characters, so Left, Right, Backspace and
+  Delete take कि, क् or क्‍ष whole: Backspace after one deleted only its last sign
+  (ि, ्, ्‍ष). tmux 3.4 joins no printable ASCII character after a ZWJ, as it writes
+  one through a path of its own: ന്‍x is 2 cells there and 1 to Rich 15, and carried
+  in the class of ന's cell its x went under the cell after it. So a ZWJ joins no
+  such character to a character of the screen
   (`_EMOJI`, `_JOINS`), and `_cell_len` counts the cells tmux 3.4 draws a text in:
   those Rich counts, and a cell for each such character after a ZWJ that Rich 15
   counts as joined (`_UNJOINED`). `_name_column` measures the names by it, and `_fit`

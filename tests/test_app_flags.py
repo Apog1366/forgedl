@@ -1816,6 +1816,32 @@ class TestALetterAZwjJoinsAfterAVirama:
         assert [_left_of(text, i) for i in (15, 14, 11, 6, 5)] == [14, 11, 6, 5, 1]
         assert (_left_of(text, 3), _right_of(text, 3)) == (1, 5)
 
+    @pytest.mark.parametrize("key", ["backspace", "delete"])
+    @pytest.mark.parametrize(
+        "letter", ["कि", "क्", KSSA], ids=["vowel sign", "virama", "zwj"]
+    )
+    async def test_backspace_and_delete_take_it_whole(
+        self, letter: str, key: str
+    ) -> None:
+        """In ``aकिb``, ``aक्b`` or ``aक्‍षb``, Backspace after the letter and
+        Delete before it delete it with its signs, as they delete an emoji
+        whole. Backspace deleted its last sign only (ि, ्, ्‍ष), and Delete
+        only क, which left its signs on a."""
+        typed = "a" + letter + "b"
+        keys = LEFT + BACKSPACE if key == "backspace" else LEFT * 2 + DELETE
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text != typed)
+            shown = await played.until(lambda drawn: drawn[-1] == buffer.text)
+            shown_at = played.terminal.x
+
+        assert (buffer.text, shown[-1], shown_at) == ("ab", "ab", 1)
+
     def test_the_names_are_measured_and_cut_as_tmux_draws_them(self) -> None:
         """ന്‍x is 2 cells to tmux 3.4, 1 to Rich 15: its name's column takes
         the cells tmux 3.4 draws, and each cut of it the cells asked for, as

@@ -741,8 +741,10 @@ is made.
   Indic text, as in क्‍ष, ශ්‍රී and ന്‍x. With Rich 15, `download -o 'क्‍ष-hindi.bin'`
   showed `क्-hindi.bin` in its row and in `info`, and `info क्‍ष-ශ්‍රී-end` typed showed
   `info क्-ශ්ී-end`. A printable ASCII character after the joiner, as the x of ന്‍x,
-  takes a cell of its own, as tmux 3.4 draws it. Left and Right now step over such a
-  letter, with its signs, as one character (#171).
+  takes a cell of its own, as tmux 3.4 draws it. Left, Right, Backspace and Delete in
+  the input line now take a letter with the signs on it, as कि, क् or क्‍ष, as one
+  character: Backspace after it deleted only its last sign (ि, ्, ्‍ष), and Delete
+  before कि only क; each now deletes the letter with its signs (#171).
 - The interactive app lines up the row of a download whose name has a spacing vowel
   sign, as in Hindi (ा ि ी) or Sinhala (ා), and shows its own percentage and speed.
   tmux 3.4 gives each such sign a cell, and Rich 15 and prompt_toolkit none: at 80x24

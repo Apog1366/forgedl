@@ -1859,9 +1859,12 @@ class InteractiveDashboard:
         # it as one character (_left_of, _right_of). One code point at a time,
         # Left stepped into ☝🏽, a letter typed there left the skin tone after
         # it, which tmux 3.4 draws in 2 cells of its own, and Backspace after
-        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169). A count
-        # before a key (Esc 3 Left) takes so many, and a negative one (Esc -
-        # Left) goes the other way, as prompt_toolkit's own keys do.
+        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169). They take a
+        # letter with the signs on it as one character too, as कि, क् or क्‍ष,
+        # one character of the screen (_characters): Backspace after it and
+        # Delete before it delete it with its signs (#171). A count before a
+        # key (Esc 3 Left) takes so many, and a negative one (Esc - Left) goes
+        # the other way, as prompt_toolkit's own keys do.
         @kb.add("left")
         def _(event):
             buffer = event.current_buffer

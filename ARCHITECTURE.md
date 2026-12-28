@@ -1117,6 +1117,17 @@ loop, prompt_toolkit's, and starts no thread beside it:
   counts as joined (`_UNJOINED`). `_name_column` measures the names by it, and `_fit`
   cuts and pads them by it (`_sized`, which keeps Rich's `set_cell_size` for a text
   Rich counts alike), so the row of `ന്‍x-malayalam.bin` lines up.
+  A spacing mark, as the vowel signs ा ि ी (Hindi) and ා (Sinhala), is 1 cell to the
+  C library and tmux 3.4, none to Rich 15 and prompt_toolkit; Rich 13 counts it as
+  the C library does. So नाम was 3 cells to tmux 3.4 and 2 to the app: at 80x24 the
+  row of a slow download named `नाम-हिंदी.bin` had its columns 3 cells right of a
+  plain row's, and the screen diff wrote its new digits 3 cells off (#171). A letter
+  with a spacing mark now takes the cells tmux 3.4 draws it in: `_cell_len` counts
+  them too (`_spacing` gives a mark's cells), so the names are measured and cut so.
+  `_emoji` finds such a letter, as ना, as one a cell more than prompt_toolkit counts
+  for each mark, so `_padded` and `_PadEmoji` put a cell of the class `emoji-second`
+  after it, which `_join_seconds` joins to it: ना takes 2 cells, ကော (Myanmar, with 2
+  marks) 3.
   A character of 1 cell with a variation selector 16 after it, as ❤️ or ♀️, is 2
   cells to Rich 15 and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin
   tone, the cell after it, written at its counted column, went into its second cell:

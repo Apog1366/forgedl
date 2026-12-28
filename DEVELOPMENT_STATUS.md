@@ -223,7 +223,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   rows move, also in a terminal that draws flags in other cells than counted or joins
   a flag written beside another, as tmux 3.4 does (#157). A row whose name has an
   emoji with a skin tone shows its own text as its speed changes and after a resize
-  (#157).
+  (#157). A row whose name has a spacing vowel sign, as in Hindi (ा ि ी) or Sinhala
+  (ා), lines up with the others and shows its own percentage and speed in tmux 3.4,
+  which gives each such sign a cell, and so does the input line (#171).
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
   A text with flags shows as typed, with no old text after it, also in tmux 3.4,

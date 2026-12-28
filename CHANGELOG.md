@@ -743,6 +743,12 @@ is made.
   `info क्-ශ්ී-end`. A printable ASCII character after the joiner, as the x of ന്‍x,
   takes a cell of its own, as tmux 3.4 draws it. Left and Right now step over such a
   letter, with its signs, as one character (#171).
+- The interactive app lines up the row of a download whose name has a spacing vowel
+  sign, as in Hindi (ा ि ी) or Sinhala (ා), and shows its own percentage and speed.
+  tmux 3.4 gives each such sign a cell, and Rich 15 and prompt_toolkit none: at 80x24
+  in tmux 3.4 the row of a slow download named `नाम-हिंदी.bin` had its columns 3
+  cells right of a plain row's and read `downloadin# #------------------11
+  58.228658.6 KB/s`. Each sign now takes its cell, also in the input line (#171).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

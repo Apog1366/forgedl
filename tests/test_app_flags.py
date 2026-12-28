@@ -1825,3 +1825,96 @@ class TestALetterAZwjJoinsAfterAVirama:
         assert _name_column([name]) == _cell_len(name) == _tmux_cells(name) == 16
         for width in range(1, 19):
             assert _cell_len(_fit(name, width)) == width, width
+
+
+# Line 3 of #171's QA digest: names with spacing marks, 1 cell each to the C
+# library and tmux 3.4, none to Rich 15 and prompt_toolkit: the vowel signs ा ि ी
+# (Hindi) and ා (Sinhala, with ං); ကော (Myanmar) has 2 on one letter.
+SPACED = ["नाम-हिंदी.bin", "ලංකා-sinhala.bin", "ကော-myanmar.bin"]
+
+
+class TestASpacingMark:
+    """Line 3 of #171's QA digest: a slow download named नाम-हिंदी.bin at 80x24
+    in tmux 3.4 read ``downloadin# #------------------11 58.228658.6 KB/s``, its
+    columns 3 cells right of a plain row's. tmux 3.4 gives each spacing mark a
+    cell, Rich 15 and prompt_toolkit none: नाम was 3 cells to tmux 3.4, 2 to the
+    app, so its name was not padded enough and the screen diff wrote its new
+    digits 3 cells off."""
+
+    async def test_each_row_shows_its_own_digits(self) -> None:
+        """Each row lines up with the plain one, and shows its new percentage
+        and speed once they change."""
+        names = [*SPACED, "plain-name.bin"]
+        column = max(map(_tmux_cells, names))
+        played = _Played(_Tmux(80, 24))
+
+        def running(downloaded: int, speed: float) -> tuple[DownloadView, ...]:
+            return tuple(
+                replace(_thumbs(downloaded, speed, name), id=i)
+                for i, name in enumerate(names, 1)
+            )
+
+        async with played.running(list(running(132, 12.3 * 1024))):
+            await played.until(lambda drawn: "Downloads: 4" in drawn)
+            played.dashboard.state.publish(
+                replace(
+                    played.dashboard.state.snapshot,
+                    downloads=running(457, 1023.9 * 1024),
+                )
+            )
+            lines = await played.until(lambda drawn: "1023.9 KB/s" in drawn[3])
+
+        end = " downloading #########-----------  45.7% 1023.9 KB/s"
+        rows = [
+            f"  #{i:<4} {name}{' ' * (column - _tmux_cells(name))}{end}"
+            for i, name in enumerate(names, 1)
+        ]
+        assert lines[3:8] == [*rows, "Downloads: 4"]
+        cells = played.terminal.cells[3:7]
+        assert [_column(line, end) for line in cells] == [8 + column] * 4
+
+    @pytest.mark.parametrize("name", SPACED)
+    def test_its_name_is_measured_and_cut_as_tmux_draws_it(self, name: str) -> None:
+        """Its column is as wide as tmux 3.4 draws it, and cut to any width,
+        with its ellipsis, it takes that width there."""
+        assert _name_column([name]) == _tmux_cells(name)
+        for width in range(1, _tmux_cells(name) + 3):
+            assert _tmux_cells(_fit(name, width)) == width, width
+
+    def test_a_letter_with_its_marks_is_one_character_of_the_screen(self) -> None:
+        """In the cells tmux 3.4 draws it in: ना 2, ကော, with 2 marks, 3. Both
+        count their cells alike, so no cell is written at its own column."""
+        line = _lines(Console(), Text("aनाbကောc"), 12)
+
+        cells, escapes = _laid(line[0], 12)
+
+        assert [(cell.char, cell.width) for cell in cells[:8]] == [
+            ("a", 1),
+            ("ना", 2),
+            ("", 0),
+            ("b", 1),
+            ("ကော", 3),
+            ("", 0),
+            ("", 0),
+            ("c", 1),
+        ]
+        assert escapes == {}
+
+    async def test_the_input_line_shows_it(self) -> None:
+        """Typed, then Home and Z: Z goes at the line's start. The cursor went
+        3 cells right of it, so the line read ``dowZdownload ...``."""
+        url = "download http://127.0.0.1:18996/f/" + SPACED[0]
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith(".bin"))
+            typed_at = played.terminal.x
+            bin_at = _column(played.terminal.cells[23], ".bin")
+            played.pipe.send_text(HOME + "Z")
+            shown = await played.until(lambda drawn: drawn[-1].startswith("Z"))
+            shown_at = played.terminal.x
+
+        assert typed[-1] == url
+        assert typed_at - 4 == bin_at == _tmux_cells(url) - 4
+        assert (shown[-1], shown_at) == ("Z" + url, 1)

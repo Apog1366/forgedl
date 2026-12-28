@@ -27,7 +27,6 @@ import signal
 
 import pytest
 from prompt_toolkit.application import create_app_session
-from prompt_toolkit.data_structures import Size
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.layout.screen import Char
@@ -97,17 +96,20 @@ class TestAFlagInAName:
         return await _app(22, "verify 1", "info 2", name=FLAGS)
 
     # 40 lines hold every row, each one line since a flag counts 2 cells
-    # (#157), so no hidden-rows line shows.
-    @pytest.mark.parametrize(("rows", "hidden"), [(24, 1), (20, 1), (40, 0)])
+    # (#157), so no hidden-rows line shows. At 20, the list keeps 5 rows and
+    # verify 1's answer gives way to them (#174).
+    @pytest.mark.parametrize(
+        ("rows", "hidden", "verified"), [(24, 1, True), (20, 1, False), (40, 0, True)]
+    )
     async def test_the_whole_newest_answer_shows(
-        self, flags, rows: int, hidden: int
+        self, flags, rows: int, hidden: int, verified: bool
     ) -> None:
         drawn = _draw(flags, 80, rows)
 
         assert drawn[-1] == TYPED
         # A row taken out can leave a blank line above the input line.
         assert _until_blank(drawn[:-1])[-7:] == info(2, FLAGS)
-        assert VERIFY_1[-1] in drawn
+        assert (VERIFY_1[-1] in drawn) == verified
         assert "Downloads: 22" in drawn
         # The newest row shows whole, on as many lines as it takes.
         assert row(22, FLAGS) in "".join(drawn)
@@ -144,7 +146,7 @@ class TestAFlagInAName:
 
             try:
                 await _until(lambda: drawn(40)[-1:] == [TYPED])
-                terminal.size = Size(rows=24, columns=80)
+                terminal.resize(80, 24)
                 os.kill(os.getpid(), signal.SIGWINCH)
                 await _until(lambda: drawn(24)[-1:] == [TYPED])
                 shown = drawn(24)
@@ -333,7 +335,7 @@ class TestTheInputLine:
                 pipe.send_text("lis")
                 await _until(lambda: typed(80) == "lis")
                 for columns, shown in [(2, "s"), (80, "lis")]:
-                    terminal.size = Size(rows=24, columns=columns)
+                    terminal.resize(columns, 24)
                     os.kill(os.getpid(), signal.SIGWINCH)
                     await _until(lambda c=columns, s=shown: typed(c) == s)
             finally:

@@ -57,26 +57,85 @@ forgedl
   download when it connects, then each change as it happens (a running download's
   progress up to 10 times a second, see `progress_interval_ms` under
   [Configuration](#configuration)). It redraws only when something changed.
-- It takes typed commands at the prompt at the bottom. Each command's answer shows in
-  the output area when it comes; typing and the list go on while a command waits for
-  the service.
-- In a window too short for the list and the answers, it keeps the newest in view:
-  the end of the newest answer, the newest downloads and the `Downloads:` count. A
-  line such as `18 earlier downloads not shown` takes the place of the oldest rows,
-  and the older answers go before the start of the newest.
+- It is driven from the keyboard, as htop is. The list has the keyboard when it
+  opens: the arrows move a selected row, drawn in reverse video to the window's edge,
+  and one key acts on the selected download, with no number typed. A key bar on the
+  bottom line names the keys of what has the keyboard; `?` lists every key.
+- `a` opens the command line with `download ` typed, `:` opens it empty, and a pasted
+  URL opens it with `download ` and the URL. Enter runs the command and gives the
+  keyboard back to the list, Esc goes back without running it. The command line is on
+  the screen only while it is open. Each command's answer shows in the Output area
+  when it comes; the keys and the list go on while a command waits for the service.
+- Tab gives the keyboard to the Output area, which scrolls back through its earlier
+  lines (the last 60 answers); Tab or Esc gives it back to the list.
+- In a window too short for the list and the answers, the list keeps 5 rows around
+  the selected one and the Output area the last 5 lines of the newest answer, and the
+  rest of each scrolls. A line such as `18 earlier downloads not shown` (or `later`,
+  or both) takes the place of the rows that do not show. Shorter still, the end of
+  the newest answer, the selected row and the `Downloads:` count stay longest.
 - While a `service stop` or `service restart` waits for the running downloads, it
   shows `STOPPING`: the service starts no download then.
 - When the service goes, it shows `DISCONNECTED`, reconnects by itself when the
   service is back, and rebuilds the list.
 - Leaving the app leaves the service and its downloads running.
 
-Its commands and keys:
+Its keys in the list:
+
+```
+Up/Down, k/j          Select the download above or below
+PageUp/PageDown       Move the selection by a page
+Home/End              Select the first or the last download
+Space                 Pause the selected download, or resume it when it is paused
+c                     Cancel the selected download, after a y/n question on the key bar
+t                     Retry the selected download
+v                     Verify the selected download
+i                     Show the selected download's details in the Output area
+a                     Open the command line with "download " typed
+:                     Open the command line
+Paste a URL           Open the command line with "download " and the URL (one URL a
+                      line pasted is a download of each)
+Tab                   Move to the Output area
+?                     List every key
+q                     Leave the app; the service goes on downloading
+```
+
+In the command line:
+
+```
+Enter                 Run the command, then back to the list
+Esc                   Back to the list, the command not run
+Up/Down               Earlier and later commands
+Tab                   Complete a command or URL
+Left/Right            Move the cursor
+Backspace/Delete      Delete a character
+```
+
+In the Output area:
+
+```
+Up/Down, k/j          Scroll back or on by a line
+PageUp/PageDown       Scroll back or on by a page
+Home/End              Go to the first or the newest line
+Tab, Esc              Back to the list
+```
+
+Anywhere:
+
+```
+Ctrl+L                Clear the Output area
+Ctrl+C                Leave the app; the service goes on downloading
+```
+
+The key bar names the list's keys from the most used: in a window under 113 columns,
+`v` and `Tab` are left off it first, then `:`, `a` and on; `?` and `q` stay.
+
+Its commands, typed in the command line:
 
 ```
 help [COMMAND]        Show the commands and keys, or one command's
 list                  List the downloads
 info ID               Show one download in detail
-download URL          Add a download (a bare URL pasted at the prompt does the same)
+download URL          Add a download (a bare URL does the same)
 download -o PATH URL  Add a download saved to PATH, or in PATH when it is a folder
 download -i FILE      Add a download for each URL in a text file (its path typed alone,
                       or as download's argument, does the same)
@@ -86,13 +145,8 @@ cancel ID             Cancel a download
 retry ID              Retry a failed or cancelled download
 verify ID             Verify a download's file
 flush [-c|-a]         Show how many download records a flush would delete (it deletes none)
-clear                 Clear the output area
+clear                 Clear the Output area
 exit, quit, q         Leave the app
-
-Tab                   Complete a command or URL
-Up/Down               Command history
-Ctrl+L                Clear the output area
-Ctrl+C                Leave the app
 ```
 
 `download` saves in the folder the app was started from: the URL's file name, or a

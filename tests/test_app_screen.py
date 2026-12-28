@@ -9,7 +9,11 @@ never does.
 
 The screen is drawn as prompt_toolkit draws the app, its output area and its
 input line together, in a window of a fixed size. The input line holds a
-command being typed, ``list``, so it can be found.
+command being typed, ``list``, so it can be found: the command line is open.
+Under it is the key bar (#174), on a line of its own: each window here is a
+line taller than its size says, and its last line, the key bar's, is not read
+(``_screen``, ``_Terminal``), so the output area and the input line have the
+lines they had before the key bar.
 """
 
 from __future__ import annotations
@@ -43,6 +47,8 @@ from forgedl.interactive.command_interface import ParsedCommand
 
 SHA = "5576a58a474142a55f619be58eea2c14d7d7937cb99d5ef600a704fcde5ddbd8"
 TYPED = "list"
+# The key bar's line, under the window each test reads (#174).
+KEY_BAR = 1
 TITLE = ["Forge-DL - CLI Dashboard", "Service: RUNNING", ""]
 
 
@@ -133,17 +139,18 @@ async def _app(
         name, *args = text.split()
         parsed = ParsedCommand(raw=text, command=name, args=args)
         dashboard._emit_feedback(await executor.execute(parsed, None))
-    dashboard.command.set_text(TYPED)
+    dashboard._open_command_line(TYPED)
     return dashboard
 
 
 def _screen(dashboard: InteractiveDashboard, columns: int, rows: int) -> Screen:
-    """The app's window, ``columns`` by ``rows``, as prompt_toolkit draws it."""
+    """The app's window, ``columns`` by ``rows`` and the key bar's line under
+    them, as prompt_toolkit draws it."""
     screen = Screen()
     dashboard._layout.container.write_to_screen(
         screen,
         MouseHandlers(),
-        WritePosition(xpos=0, ypos=0, width=columns, height=rows),
+        WritePosition(xpos=0, ypos=0, width=columns, height=rows + KEY_BAR),
         parent_style="",
         erase_bg=False,
         z_index=None,
@@ -187,10 +194,15 @@ class TestTheNewestAnswerAndDownloads:
         assert drawn[-1] == TYPED
         assert drawn[-8:-1] == info(2)
 
-    @pytest.mark.parametrize(("rows", "newest"), [(24, 7), (20, 3)])
+    @pytest.mark.parametrize(
+        ("rows", "newest", "answers"),
+        [(24, 7, [*VERIFY_1, *info(2)]), (20, 5, info(2))],
+    )
     async def test_the_newest_rows_and_the_count(
-        self, twenty_two, rows: int, newest: int
+        self, twenty_two, rows: int, newest: int, answers: list[str]
     ) -> None:
+        """At 80x20 the list keeps 5 rows: verify 1's answer gives way to
+        them, as the rows and the answers each keep 5 lines (#174)."""
         drawn = _draw(twenty_two, 80, rows)
 
         hidden = 22 - newest
@@ -199,7 +211,7 @@ class TestTheNewestAnswerAndDownloads:
         assert drawn[start + 1 : start + 1 + newest + 1] == [*shown, "Downloads: 22"]
         assert len(_hidden_line(drawn)) == 1
         assert drawn[:3] == TITLE
-        output = ["", "Output:", *VERIFY_1, *info(2), TYPED]
+        output = ["", "Output:", *answers, TYPED]
         assert drawn[start + newest + 2 :] == output
 
     @pytest.mark.parametrize("before", [40, 12])
@@ -256,10 +268,10 @@ class TestAnAnswerTallerThanTheSpaceLeft:
         drawn = _draw(dashboard, 40, 20)
 
         assert drawn[-8:] == [*info(1), TYPED]
-        # The rows gave way first, down to the newest.
-        hidden = "2 earlier downloads not shown"
+        # The list keeps its 3 rows: help's answer gave way first (#174).
+        rows = [line for i in (1, 2, 3) for line in _two_lines(i)]
         count = "Downloads: 3"
-        assert drawn[:9] == [*TITLE, hidden, *_two_lines(3), count, "", "Output:"]
+        assert drawn[:12] == [*TITLE, *rows, count, "", "Output:"]
 
     async def test_help_shows_its_end(self) -> None:
         dashboard = await _app(3, "help")
@@ -267,7 +279,8 @@ class TestAnAnswerTallerThanTheSpaceLeft:
         drawn = _draw(dashboard, 40, 20)
 
         assert "Forge-DL Dashboard Commands:" not in drawn
-        assert " ".join(drawn[:-1]).split()[-2:] == ["Exit", "dashboard"]
+        # Its last row, Ctrl+C's (#174).
+        assert " ".join(drawn[:-1]).split()[-3:] == ["goes", "on", "downloading"]
         assert drawn[-1] == TYPED
 
     async def test_info_in_a_short_window(self) -> None:
@@ -303,7 +316,8 @@ class TestAWindowItFits:
         self, commands: tuple[str, ...], columns: int
     ) -> None:
         """The screen shows the whole text's lines, styles and all, as the
-        app laid it out in one piece."""
+        app laid it out in one piece; the selected row's reverse video goes on
+        to the window's edge (#174)."""
         dashboard = await _app(3, *commands)
         whole = dashboard._render(dashboard.state.snapshot)
 
@@ -312,17 +326,31 @@ class TestAWindowItFits:
         def cells(line) -> list[tuple[str, str]]:
             return [(style, char) for style, text, *_ in line for char in text]
 
-        shown = [cells(content.get_line(i)) for i in range(content.line_count)]
+        def unpadded(line) -> list[tuple[str, str]]:
+            shown = cells(line)
+            while shown and shown[-1] == ("reverse", " "):
+                shown.pop()
+            return shown
+
+        shown = [unpadded(content.get_line(i)) for i in range(content.line_count)]
         assert shown == [
-            cells(line) for line in _lines(dashboard._console, whole, columns)
+            unpadded(line) for line in _lines(dashboard._console, whole, columns)
         ]
+        padded = [cells(content.get_line(i)) for i in range(content.line_count)]
+        selected = [
+            line
+            for line in padded
+            if line and {style for style, _ in line} == {"reverse"}
+        ]
+        # The newest row, #3: one line at 80 columns, two at 40.
+        assert [len(line) for line in selected] == [columns] * (80 // columns)
 
     @pytest.mark.parametrize("clear", ["typed", "Ctrl+L"])
     async def test_clear_empties_the_answers(self, twenty_two, clear: str) -> None:
         if clear == "typed":
             twenty_two.command.set_text("clear")
-            twenty_two._on_enter(None)
-            twenty_two.command.set_text(TYPED)
+            twenty_two._on_enter(None)  # it closes the command line (#174)
+            twenty_two._open_command_line(TYPED)
         else:
             twenty_two._clear_output()
 
@@ -364,7 +392,8 @@ NONE = _Shown(False, False, False, False, 0, False, False, False, 0)
 class TestTheOrder:
     """Criteria 5, 6 and 8: short of lines, the parts give way in one order;
     the function that says what shows is driven at each window size (its
-    output area is a line shorter than the window: the input line's)."""
+    output area is a line shorter than the window: the input line's). The
+    rows and the answers each keep 5 lines while the other gives way (#174)."""
 
     def test_the_parts_give_way_in_order(self) -> None:
         states = list(_giving_way(AT_80))
@@ -377,8 +406,10 @@ class TestTheOrder:
         steps = [part for i, part in enumerate(gone) if gone[i - 1 : i] != [part]]
 
         assert steps == [
-            "rows",  # the oldest rows, down to the newest
-            "answers",  # the older answers, then the newest's start
+            "rows",  # the oldest rows, down to 5 (#174)
+            "answers",  # the older answers, then the newest's start, down to 5
+            "rows",  # down to the newest
+            "answers",  # down to the newest answer's last line
             "blank",
             "output_blank",
             "heading",
@@ -396,12 +427,12 @@ class TestTheOrder:
         ("heights", "rows", "shown"),
         [
             (AT_80, 24, replace(ALL_80, hidden=True, rows=7)),
-            (AT_80, 20, replace(ALL_80, hidden=True, rows=3)),
+            (AT_80, 20, replace(ALL_80, hidden=True, rows=5, answers=7)),
             (AT_80, 12, replace(ALL_80, hidden=True, rows=1, answers=3)),
             (AT_80, 5, replace(ALL_80, **LAST, hidden=True, rows=1, answers=1)),
             (AT_80, 1, NONE),
-            (AT_40, 24, replace(ALL_40, hidden=True, rows=3)),
-            (AT_40, 20, replace(ALL_40, hidden=True, rows=1)),
+            (AT_40, 24, replace(ALL_40, hidden=True, rows=5, answers=6)),
+            (AT_40, 20, replace(ALL_40, hidden=True, rows=3, answers=5)),
             (AT_40, 12, replace(ALL_40, hidden=True, rows=1, answers=2)),
             (AT_40, 5, replace(ALL_40, **LAST, hidden=False, rows=1, answers=1)),
             (AT_40, 1, NONE),
@@ -485,10 +516,14 @@ class TestTheOrder:
 
 
 class _Terminal(DummyOutput):
-    """A terminal whose size the test sets."""
+    """A terminal whose size the test sets, with the key bar's line under its
+    ``rows``."""
 
     def __init__(self, columns: int, rows: int) -> None:
-        self.size = Size(rows=rows, columns=columns)
+        self.resize(columns, rows)
+
+    def resize(self, columns: int, rows: int) -> None:
+        self.size = Size(rows=rows + KEY_BAR, columns=columns)
 
     def get_size(self) -> Size:
         return self.size
@@ -518,7 +553,7 @@ async def test_a_resize_of_the_running_app(before: int, rows: int) -> None:
 
         try:
             await _until(lambda: drawn(before)[-1:] == [TYPED])
-            terminal.size = Size(rows=rows, columns=80)
+            terminal.resize(80, rows)
             os.kill(os.getpid(), signal.SIGWINCH)
             await _until(lambda: drawn(rows)[-1:] == [TYPED])
             # The app's screen is reset when it exits.

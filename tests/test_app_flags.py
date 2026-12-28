@@ -14,6 +14,9 @@ The app runs here with prompt_toolkit's own VT100 output, and what it writes
 is played on :class:`_Vt`, a terminal as far as the app's drawing needs, which
 draws a flag in as many cells as the test says: terminals do not agree (tmux
 3.4 draws 1 to 6 flags in a row in 2, 2, 4, 4, 4 and 6 cells).
+
+The command line is open, as after : (#174), and the lines read are those
+above the key bar, on the bottom line: the input line is the last of them.
 """
 
 from __future__ import annotations
@@ -68,6 +71,7 @@ from forgedl.interactive.app_state import AppSnapshot, AppState, DownloadView
 from forgedl.interactive.command_interface import ParsedCommand
 
 from .test_app_screen import (
+    KEY_BAR,
     TYPED,
     VERIFY_1,
     _app,
@@ -365,10 +369,12 @@ def _seen(line: str, flag: int) -> str:
 async def _played(flag: int | str) -> list[list[str]]:
     """The issue's way to see it, played on a terminal that draws a flag in
     ``flag`` cells, or as tmux 3.4 does (``"tmux"``): its lines at the start,
-    after ``verify 1`` and after ``info 2``."""
+    after ``verify 1`` and after ``info 2``. The terminal has the key bar's
+    line under its 24."""
     stdout = _Stdout()
-    output = Vt100_Output(stdout, lambda: Size(rows=24, columns=80), term="xterm")
-    terminal = _Tmux(80, 24) if flag == "tmux" else _Vt(80, 24, flag)
+    rows = 24 + KEY_BAR
+    output = Vt100_Output(stdout, lambda: Size(rows=rows, columns=80), term="xterm")
+    terminal = _Tmux(80, rows) if flag == "tmux" else _Vt(80, rows, flag)
     executor = CommandExecutor(_Producer(FLAGS))
     frames = []
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
@@ -457,7 +463,9 @@ def _named(download_id: int, name: str, column: int) -> str:
 
 class _Played:
     """The app run with a completed download named each of the names given,
-    or each of the downloads given, its output played on ``terminal``."""
+    or each of the downloads given, its output played on ``terminal``. Its
+    command line is open, as after : (#174); the lines read leave out the key
+    bar's, the bottom line, so the input line is the last."""
 
     def __init__(self, terminal: _Vt) -> None:
         self.terminal = terminal
@@ -483,6 +491,7 @@ class _Played:
             self.dashboard = InteractiveDashboard(
                 app_state=state, executor=CommandExecutor(None)
             )
+            self.dashboard._open_command_line("")
             task = asyncio.ensure_future(self.dashboard.run_async())
             try:
                 yield self
@@ -491,18 +500,25 @@ class _Played:
                 await asyncio.wait_for(task, 5.0)
 
     def drawn(self) -> list[str]:
-        """The lines of the app's last screen, as prompt_toolkit keeps it."""
+        """The lines of the app's last screen, as prompt_toolkit keeps it,
+        but the key bar's."""
         app = self.dashboard.app if self.dashboard else None
         screen = app.renderer._last_screen if app else None
-        return _text(screen, self.size.columns, self.size.rows) if screen else []
+        rows = self.size.rows - KEY_BAR
+        return _text(screen, self.size.columns, rows) if screen else []
 
     async def until(self, predicate) -> list[str]:
         """Wait for the app to draw a screen whose lines ``predicate`` holds
-        for, then play what it wrote: the terminal's lines."""
+        for, then play what it wrote: the terminal's lines, but the key
+        bar's."""
         await _until(lambda: predicate(self.drawn()))
         await asyncio.sleep(0.1)
         self.terminal.play(self.stdout.take())
-        return self.terminal.lines()
+        return self.terminal.lines()[:-KEY_BAR]
+
+    def typed_cells(self) -> list[str]:
+        """The terminal's cells of the input line, over the key bar's."""
+        return self.terminal.cells[self.terminal.rows - 1 - KEY_BAR]
 
     def resize(self, columns: int) -> None:
         """Make the terminal ``columns`` wide and tell the app (SIGWINCH)."""
@@ -515,14 +531,18 @@ class TestRowsThatMove:
     """Line 4 of the QA digest: x.bin, mid-🇯🇵🇫🇷-a.bin and
     🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵🇯🇵-b.bin at 80x24 in tmux 3.4, then help. Row #3 moved
     to row #2's line, and read '🇯🇵🇯🇵  🇯🇵🇫🇷🇯🇵🇯🇵  🇯🇵-b.bin': a flag
-    written beside one prompt_toolkit did not redraw went into its cells."""
+    written beside one prompt_toolkit did not redraw went into its cells.
+
+    At 80x24 the list now keeps its 3 rows while help's answer gives way
+    (#174): at 80x12 the rows still give way to it, and row #3 moves."""
 
     async def test_each_row_shows_its_own_flags(self) -> None:
-        played = _Played(_Tmux(80, 24))
+        played = _Played(_Tmux(80, 12))
         async with played.running(NAMES):
             start = await played.until(lambda drawn: "Downloads: 3" in drawn)
             played.pipe.send_text("help\r")
-            helped = await played.until(lambda drawn: "Navigation:" in drawn)
+            # help's last row shows.
+            helped = await played.until(lambda drawn: "Ctrl+C" in "".join(drawn))
 
         rows = [_named(i, name, 18) for i, name in enumerate(NAMES, 1)]
         assert start[3:7] == [*rows, "Downloads: 3"]
@@ -557,7 +577,7 @@ class TestTheInputLine:
         assert (typed[-1], typed_at) == (url, cell_len(url))
         assert home[-1] == url[:30]
         assert end[-1] == tail
-        assert end_at == (29, 23)
+        assert end_at == (29, 22)  # the key bar under it (#174)
 
     async def test_a_flag_typed_in_a_run_at_the_windows_edge(self) -> None:
         """'download http://127.0.0.1:PORT/f/🇯🇵🇺🇸🇩🇪x' at 30 columns, the
@@ -582,7 +602,7 @@ class TestTheInputLine:
             typed_at = played.terminal.x, played.terminal.y
 
         assert typed[-1] == start[12:] + FLAG + usa + italy + germany[0]
-        assert typed_at == (28, 23)
+        assert typed_at == (28, 22)  # the key bar under it (#174)
 
 
 GERMANY = "\U0001f1e9\U0001f1ea"  # 🇩🇪
@@ -639,7 +659,7 @@ class TestAFlagCutAtALinesEdge:
             typed_at = played.terminal.x, played.terminal.y
 
         assert typed[-1] == " " + FRANCE + GERMANY + letters
-        assert typed_at == (29, 23)
+        assert typed_at == (29, 22)  # the key bar under it (#174)
 
 
 # Line 6's name.
@@ -844,7 +864,7 @@ class TestASkinToneOnANarrowEmojiTyped:
         cells = _toned_cells()
         blank = " " * (cells - 2)
         assert typed[-1] == start + POINTING + blank + "-in" + VICTORY + blank + "x.bin"
-        line = played.terminal.cells[23]
+        line = played.typed_cells()
         assert _column(line, "-in") == len(start) + cells
         assert _column(line, "x.bin") == len(start) + 2 * cells + 3
         assert typed_at == len(start) + 2 * cells + 8
@@ -990,7 +1010,7 @@ class TestAnEmojiWithVs16:
             typed_at = played.terminal.x
 
         assert typed[-1] == url
-        assert _column(played.terminal.cells[23], "x.bin") == len(start) + 4
+        assert _column(played.typed_cells(), "x.bin") == len(start) + 4
         assert typed_at == len(start) + 9
 
     def test_it_takes_the_cells_rich_counts(self) -> None:
@@ -1143,7 +1163,7 @@ class TestAZwjEmojiOnAWideOne:
             end_at = played.terminal.x
 
         assert typed[-1] == url
-        line = played.terminal.cells[23]
+        line = played.typed_cells()
         assert _column(line, "-in") == len(start) + 2
         assert _column(line, "y.bin") == len(start) + 10
         assert typed_at == end_at == len(start) + 15
@@ -1260,7 +1280,7 @@ class TestAKeycap:
 
         assert "".join(written).count(MARK) >= 2
         assert typed[-1] == url
-        line = played.terminal.cells[23]
+        line = played.typed_cells()
         assert _column(line, "x") == len(start) + 2
         assert _column(line, "y.bin") == len(start) + 5
         assert end_at == len(start) + 10
@@ -2014,7 +2034,7 @@ class TestASpacingMark:
             played.pipe.send_text(url)
             typed = await played.until(lambda drawn: drawn[-1].endswith(".bin"))
             typed_at = played.terminal.x
-            bin_at = _column(played.terminal.cells[23], ".bin")
+            bin_at = _column(played.typed_cells(), ".bin")
             played.pipe.send_text(HOME + "Z")
             shown = await played.until(lambda drawn: drawn[-1].startswith("Z"))
             shown_at = played.terminal.x

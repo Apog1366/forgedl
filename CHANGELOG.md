@@ -59,6 +59,16 @@ is made.
   left it unnamed and say whose issues their bare `(#N)` numbers are, so they read
   right in Apog1366/forgedl too; `RELEASING.md` says a changelog line's `(#N)` is an
   issue of [smm13344331/forgedl] (#160).
+- The interactive app is driven from the keyboard as htop is: the list has the
+  keyboard, the arrows (or k/j), PageUp/PageDown and Home/End move a selected row in
+  reverse video and the list scrolls; Space pauses or resumes the selected download,
+  `c` cancels it after y/n, `t` retries it, `v` verifies it and `i` shows its details.
+  `a` opens the command line with `download ` typed, `:` opens it empty and a pasted
+  URL opens it with `download ` and the URL; Esc goes back to the list. Tab moves to
+  the Output area, which scrolls back through the last 60 answers. A key bar on the
+  bottom line names the keys, `?` lists every key and `q` leaves. The command line is
+  on the screen only while it is open, and the list keeps 5 rows while a long answer
+  gives way (#174).
 
 ### Removed
 

@@ -46,13 +46,16 @@ from pathlib import Path
 import prompt_toolkit.utils
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import (
     StyleAndTextTuples,
     fragment_list_to_text,
     split_lines,
 )
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout.containers import (
+    ConditionalContainer,
     DynamicContainer,
     HSplit,
     Window,
@@ -91,6 +94,7 @@ from ..utils import format_time, read_url_file
 from .app_state import AppSnapshot, AppState, DownloadView
 from .command_interface import (
     ALIASES,
+    COMMANDS,
     CommandExecutorProtocol,
     CommandInterface,
     ParsedCommand,
@@ -1007,13 +1011,26 @@ class _FlagWindow(Window):
 # ---------------------------------------------------------------------------
 # The output area in a window too short for it (#150)
 # ---------------------------------------------------------------------------
-# The output area is all of the app's window but its input line. Drawn from
-# its top, it showed none of the newest downloads and no answer once its list
-# was taller than the window: they went below the window's last line. Short of
-# lines, its parts now give way in one order (_giving_way), so the newest
-# answer's end, the newest row and the count line stay on the screen longest.
+# The output area is all of the app's window but its input line and its key
+# bar. Drawn from its top, it showed none of the newest downloads and no answer
+# once its list was taller than the window: they went below the window's last
+# line. Short of lines, its parts now give way in one order (_giving_way), so
+# the newest answer's end, the selected row and the count line stay on the
+# screen longest.
+#
+# The list and the answers scroll (#174). The rows shown are a window of the
+# list that holds the selected row (_list_window), and the rows give way from
+# its edges, so the selected row is the last to go; the answers shown end as
+# many lines back as the Output area is scrolled. Neither changes the order.
+
+# The rows and the answers' lines each keep so many while the other gives way
+# (_giving_way, #174).
+_KEPT = 5
 
 _OUTPUT_HEADING = "[bold]Output:[/]"
+# The Output heading while the Output area has the keyboard: in reverse video,
+# as the command line is drawn.
+_OUTPUT_HEADING_KEYS = "[bold reverse]Output:[/]"
 
 
 @dataclass(frozen=True)
@@ -1036,14 +1053,27 @@ class _Screen:
     # (InteractiveDashboard._download_rows, #157).
     rows: Callable[[int | None], tuple[str, ...]]
     count: str
-    # The last answers, the oldest first.
+    # The answers kept, the oldest first.
     answers: tuple[Text, ...]
+    # The selected row's place among the rows; None with no download.
+    selected: int | None = None
+    # The first row of the list's window, or None to show its last rows.
+    top: int | None = None
+    # How many lines the Output area is scrolled back from its newest.
+    back: int = 0
+    # Whether the Output area has the keyboard.
+    output_keys: bool = False
+
+    @property
+    def heading(self) -> str:
+        """The Output heading, as markup."""
+        return _OUTPUT_HEADING_KEYS if self.output_keys else _OUTPUT_HEADING
 
     def text(self) -> Text:
         """Every part as one text: the output area in a window it fits."""
         parts = [self.title, self.service, "", *self.rows(None), self.count]
         if self.answers:
-            parts += ["", _OUTPUT_HEADING]
+            parts += ["", self.heading]
         content = Text.from_markup("\n".join(parts))
         for answer in self.answers:
             content.append("\n")
@@ -1051,11 +1081,54 @@ class _Screen:
         return content
 
 
-def _hidden_rows(count: int) -> str:
-    """The line shown in the place of the ``count`` oldest rows, dim as the
-    count line is."""
-    downloads = "download" if count == 1 else "downloads"
-    return f"[black]{count} earlier {downloads} not shown[/]"
+@dataclass(frozen=True)
+class _Drawn:
+    """What the output area showed of the list and of the answers, for the
+    keys that move by a page and the scrolls that are kept (#174)."""
+
+    start: int  # the first row shown
+    rows: int  # how many rows showed
+    count: int  # the rows in all
+    answers: int  # how many lines of the answers showed
+    back: int  # how many lines they were scrolled back from the newest
+
+
+def _hidden_rows(count: int, later: int = 0) -> str:
+    """The line shown in the place of the ``count`` rows before the rows
+    shown and the ``later`` ones after them, dim as the count line is."""
+    if count and later:
+        return f"[black]{count} earlier and {later} later downloads not shown[/]"
+    hidden, when = (count, "earlier") if count or not later else (later, "later")
+    downloads = "download" if hidden == 1 else "downloads"
+    return f"[black]{hidden} {when} {downloads} not shown[/]"
+
+
+def _list_window(count: int, selected: int | None, top: int | None, rows: int) -> int:
+    """The first of ``rows`` rows shown of ``count``: from ``top``, or the
+    last rows when it is None, moved as little as holds the ``selected`` row,
+    and kept within the list. Moving down from the top of the window moves the
+    selected row down it; the window scrolls once it reaches its edge, as in
+    htop (#174)."""
+    start = count - rows if top is None else top
+    if selected is not None:
+        start = min(max(start, selected - rows + 1), selected)
+    return max(0, min(start, count - rows))
+
+
+def _giving_order(count: int, selected: int | None, top: int | None) -> list[int]:
+    """The rows' places in the order they give way, the selected row's last:
+    the last ``n`` of them are the rows the list's window of ``n`` rows shows
+    (:func:`_list_window`). Each window holds the next smaller one, so one row
+    gives way at each step, as the oldest did when the newest rows showed."""
+    order: list[int] = []
+    start, end = 0, count
+    for rows in range(count - 1, 0, -1):
+        first = _list_window(count, selected, top, rows)
+        order.append(start if first > start else end - 1)
+        start, end = first, first + rows
+    if count:
+        order.append(start)
+    return order
 
 
 @dataclass(frozen=True)
@@ -1114,15 +1187,22 @@ def _giving_way(heights: _Heights) -> Iterator[_Shown]:
     """What the output area may show, from all of it to none of it: its parts
     give way in this order, each step once the one before is spent (#150).
 
-    1. The oldest rows, the hidden-rows line in their place, down to the
-       newest row.
-    2. The older answers, then the start of the newest answer: its end stays.
-    3. The blank lines, then the Output heading.
-    4. The title, then the service line.
-    5. The hidden-rows line, then the newest row, then the count line.
-    6. The newest answer's last line.
+    1. The rows farthest from the selected one, the hidden-rows line in their
+       place, down to :data:`_KEPT` rows.
+    2. The older answers, then the start of the newest answer, down to
+       :data:`_KEPT` lines: its end stays.
+    3. The rows, down to the selected row.
+    4. The answers' lines, down to the newest answer's last.
+    5. The blank lines, then the Output heading.
+    6. The title, then the service line.
+    7. The hidden-rows line, then the selected row, then the count line.
+    8. The newest answer's last line.
 
-    The input line is not in the output area: it never gives way.
+    The rows and the answers each keep :data:`_KEPT` lines while the other
+    gives way (#174): the list stays to move in when a long answer comes, as
+    ``?``'s, and the Output area scrolls back to an answer's start. With the
+    newest rows shown, the selected row is the newest. The input line and the
+    key bar are not in the output area: they never give way.
     """
     answered = heights.answers > 0
     shown = _Shown(
@@ -1137,10 +1217,18 @@ def _giving_way(heights: _Heights) -> Iterator[_Shown]:
         answers=heights.answers,
     )
     yield shown
-    for rows in range(len(heights.rows) - 1, 0, -1):
+    kept_rows = max(1, min(len(heights.rows), _KEPT))
+    for rows in range(len(heights.rows) - 1, kept_rows - 1, -1):
         shown = replace(shown, hidden=True, rows=rows)
         yield shown
-    for lines in range(heights.answers - 1, 0, -1):
+    kept_lines = max(1, min(heights.answers, _KEPT))
+    for lines in range(heights.answers - 1, kept_lines - 1, -1):
+        shown = replace(shown, answers=lines)
+        yield shown
+    for rows in range(shown.rows - 1, 0, -1):
+        shown = replace(shown, hidden=True, rows=rows)
+        yield shown
+    for lines in range(shown.answers - 1, 0, -1):
         shown = replace(shown, answers=lines)
         yield shown
     for step in (
@@ -1156,6 +1244,14 @@ def _giving_way(heights: _Heights) -> Iterator[_Shown]:
     ):
         shown = replace(shown, **step)
         yield shown
+
+
+def _to_edge(line: StyleAndTextTuples, width: int) -> StyleAndTextTuples:
+    """``line`` with blank cells in reverse video after it to the edge of a
+    window ``width`` cells wide, as the window counts its cells (_wrapped):
+    the selected row's highlight is as wide as the window (#174)."""
+    cells = sum(_cells(char) for _, text, *_ in line for char in text)
+    return [*line, ("reverse", " " * (width - cells))] if cells < width else line
 
 
 def _shown(height: int, heights: _Heights) -> _Shown:
@@ -1184,16 +1280,29 @@ class _ScreenControl(UIControl):
     width: their name column leaves room for a running download's speed, so
     a row takes one line (#157).
 
-    Only what may be shown is laid out: of the rows, the newest that fill the
-    window, and of the answers, the last lines that do. Every row takes a line
-    at least, so an older row cannot be shown, and is counted as one line; an
-    older answer cannot be shown either. Neither is laid out.
+    Only what may be shown is laid out: of the rows, the last to give way
+    that fill the window (:func:`_giving_order`), and of the answers, the
+    last lines that do, as far back as the Output area is scrolled. Every row
+    takes a line at least, so another row cannot be shown, and is counted as
+    one line; an older answer cannot be shown either. Neither is laid out.
+
+    The rows shown are the list's window that holds the selected row, and the
+    answers shown end as many lines back as the Output area is scrolled
+    (#174). What the window showed of each goes to ``drawn``, if given, so
+    the keys that move by a page know the page.
     """
 
-    def __init__(self, console: Console, screen: _Screen) -> None:
+    def __init__(
+        self,
+        console: Console,
+        screen: _Screen,
+        drawn: Callable[[_Drawn], None] | None = None,
+    ) -> None:
         self._console = console
         self._screen = screen
+        self._report = drawn
         self._drawn: dict[tuple[int, int], list[StyleAndTextTuples]] = {}
+        self._views: dict[tuple[int, int], _Drawn] = {}
 
     def _lines_at(self, width: int, height: int) -> list[StyleAndTextTuples]:
         """The lines shown in a window ``width`` cells wide and ``height``
@@ -1213,39 +1322,68 @@ class _ScreenControl(UIControl):
         service = laid(screen.service)
         blank = laid("")
         count = laid(screen.count)
-        heading = laid(_OUTPUT_HEADING)
+        heading = laid(screen.heading)
         all_rows = screen.rows(width)
-        older = max(0, len(all_rows) - height)
-        newest = [laid(row) for row in all_rows[older:]]
+        total = len(all_rows)
+        order = _giving_order(total, screen.selected, screen.top)
+        laid_rows = {i: laid(all_rows[i]) for i in order[max(0, total - height) :]}
+        if screen.selected in laid_rows:
+            # The selected row's reverse video reaches the window's edge.
+            selected = laid_rows[screen.selected]
+            laid_rows[screen.selected] = [_to_edge(line, width) for line in selected]
+        # The answers' last lines, as many as the window holds and the lines
+        # the Output area is scrolled back.
         answers: list[StyleAndTextTuples] = []
         for answer in reversed(screen.answers):
-            if len(answers) >= height:
+            if len(answers) >= height + screen.back:
                 break
             answers[:0] = _lines(self._console, answer, width)
         heights = _Heights(
             title=len(title),
             service=len(service),
-            rows=(1,) * older + tuple(map(len, newest)),
-            hidden=len(laid(_hidden_rows(len(all_rows) - 1))),
+            rows=tuple(len(laid_rows[i]) if i in laid_rows else 1 for i in order),
+            hidden=self._hidden_height(laid, total, screen),
             count=len(count),
             heading=len(heading),
-            answers=len(answers),
+            answers=min(len(answers), height),
         )
         shown = _shown(height, heights)
-        hidden = len(all_rows) - shown.rows
-        rows = [line for row in newest[len(newest) - shown.rows :] for line in row]
+        shown_rows = sorted(order[total - shown.rows :])
+        start = shown_rows[0] if shown_rows else 0
+        hidden = laid(_hidden_rows(start, total - start - shown.rows))
+        back = max(0, min(screen.back, len(answers) - shown.answers))
+        end = len(answers) - back
+        view = _Drawn(start, shown.rows, total, shown.answers, back)
+        self._views[width, height] = view
+        # The hidden-rows line is over the rows when earlier ones are hidden,
+        # else under them.
+        earlier = shown.hidden and start > 0
         parts = [
             (shown.title, title),
             (shown.service, service),
             (shown.blank, blank),
-            (shown.hidden, laid(_hidden_rows(hidden)) if shown.hidden else []),
-            (True, rows),
+            (earlier, hidden),
+            (True, [line for i in shown_rows for line in laid_rows[i]]),
+            (shown.hidden and not earlier, hidden),
             (shown.count, count),
             (shown.output_blank, blank),
             (shown.heading, heading),
-            (True, answers[len(answers) - shown.answers :]),
+            (True, answers[end - shown.answers : end]),
         ]
         return [line for show, lines in parts if show for line in lines]
+
+    @staticmethod
+    def _hidden_height(laid, total: int, screen: _Screen) -> int:
+        """The lines the hidden-rows line takes: its longest text among those
+        the list's windows of fewer rows than ``total`` need, saying earlier
+        rows are hidden, later ones or both (:func:`_hidden_rows`)."""
+        kinds = set()
+        for rows in range(1, total):
+            start = _list_window(total, screen.selected, screen.top, rows)
+            kinds.add((start > 0, start + rows < total))
+        most = total - 1
+        texts = [_hidden_rows(most * earlier, most * later) for earlier, later in kinds]
+        return max(len(laid(text)) for text in texts or [_hidden_rows(most)])
 
     def preferred_height(
         self, width, max_available_height, wrap_lines, get_line_prefix
@@ -1254,6 +1392,9 @@ class _ScreenControl(UIControl):
 
     def create_content(self, width: int, height: int) -> UIContent:
         lines = self._lines_at(width, height)
+        # What the window shows, not what its preferred height measured.
+        if self._report is not None:
+            self._report(self._views[width, max(height, 0)])
 
         def line(i: int) -> StyleAndTextTuples:
             return lines[i] if 0 <= i < len(lines) else []
@@ -1309,6 +1450,91 @@ class _InputLine(_FlagWindow):
         super().write_to_screen(
             screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
         )
+
+
+# ---------------------------------------------------------------------------
+# The key bar (#174)
+# ---------------------------------------------------------------------------
+# The app is driven from the keyboard as htop is: the list of downloads has the
+# keyboard, the arrows select a row and one key acts on it. What has the
+# keyboard (InteractiveDashboard._keys) names its keys on the bottom line.
+
+# What can have the keyboard: the list, the command line (open only then), the
+# Output area, and the list asking whether to cancel the selected download.
+_LIST, _COMMAND, _OUTPUT, _CONFIRM = "list", "command", "output", "confirm"
+
+# Home in the Output area scrolls it back so many lines: past its first line,
+# where the draw stops it (_ScreenControl).
+_FIRST_LINE = 1 << 30
+
+# A key on the key bar: the key, what it does there, and its rank: in a window
+# too narrow for the whole bar, the lowest goes first.
+_Key = tuple[str, str, int]
+
+# The list's keys: all of them from 113 columns; under that v and Tab go
+# first, then :, a and on, ? and q last; ? lists every key.
+_LIST_KEYS: tuple[_Key, ...] = (
+    ("↑↓", "select", 8),
+    ("Space", "pause/resume", 7),
+    ("c", "cancel", 6),
+    ("t", "retry", 5),
+    ("v", "verify", 1),
+    ("i", "info", 4),
+    ("a", "add", 3),
+    (":", "command", 2),
+    ("Tab", "output", 0),
+    ("?", "help", 10),
+    ("q", "quit", 9),
+)
+_COMMAND_KEYS: tuple[_Key, ...] = (
+    ("Enter", "run", 3),
+    ("Esc", "back to the list", 2),
+    ("↑↓", "earlier commands", 1),
+    ("Tab", "complete", 0),
+)
+_OUTPUT_KEYS: tuple[_Key, ...] = (
+    ("↑↓", "scroll", 3),
+    ("PgUp/PgDn", "page", 2),
+    ("Home/End", "first/newest", 1),
+    ("Tab/Esc", "back to the list", 4),
+)
+_CONFIRM_KEYS: tuple[_Key, ...] = (("y", "yes", 1), ("n", "no", 1))
+
+
+def _key_bar(prompt: str, keys: Iterable[_Key], width: int) -> StyleAndTextTuples:
+    """The key bar's line in a window ``width`` cells wide: ``prompt``, then
+    each key and what it does, two spaces between them, in bold, the app's
+    own style. Where the whole bar does not fit, the keys of the lowest rank
+    go first; what is still too wide is cut at the window's edge."""
+    keys = list(keys)
+
+    def text(kept: list[_Key]) -> str:
+        return " " + "  ".join([*([prompt] if prompt else []), *map(_named, kept)])
+
+    while len(keys) > 1 and len(text(keys)) > width:
+        lowest = min(rank for *_, rank in keys)
+        del keys[max(i for i, (*_, rank) in enumerate(keys) if rank == lowest)]
+    return [("bold", text(keys)[:width])]
+
+
+def _named(key: _Key) -> str:
+    return f"{key[0]} {key[1]}"
+
+
+class _KeyBar(UIControl):
+    """The key bar: the keys of what has the keyboard, laid out for its
+    window's width each time it is drawn. It has the focus while the command
+    line is closed, so no key edits the command line then."""
+
+    def __init__(self, keys: Callable[[], tuple[str, tuple[_Key, ...]]]) -> None:
+        self._keys = keys
+
+    def is_focusable(self) -> bool:
+        return True
+
+    def create_content(self, width: int, height: int) -> UIContent:
+        line = _key_bar(*self._keys(), width)
+        return UIContent(get_line=lambda i: line if i == 0 else [], line_count=1)
 
 
 # ---------------------------------------------------------------------------
@@ -1744,15 +1970,61 @@ _HELP_SECTIONS: tuple[tuple[str, tuple[tuple[str | None, str, str], ...]], ...] 
             ),
         ),
     ),
+)
+
+# The app's keys, by what has the keyboard (#174): each row is a key and what
+# it does. help shows them after the commands, and ? alone.
+_KEY_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
-        "Navigation",
+        "Keys in the list",
         (
-            (None, "Tab", "Complete command / URL"),
-            (None, "Up/Down", "Navigate command history"),
-            (None, "Ctrl+L", "Clear command output"),
-            (None, "Ctrl+C", "Exit dashboard"),
+            ("Up/Down, k/j", "Select the download above or below"),
+            ("PageUp/PageDown", "Move the selection by a page"),
+            ("Home/End", "Select the first or the last download"),
+            ("Space", "Pause the selected download, or resume it"),
+            ("c", "Cancel the selected download, after y/n"),
+            ("t", "Retry the selected download"),
+            ("v", "Verify the selected download"),
+            ("i", "Show the selected download's details"),
+            ("a", "Open the command line with 'download '"),
+            (":", "Open the command line"),
+            ("Paste a URL", "Open the command line with download and the URL"),
+            ("Tab", "Move to the Output area"),
+            ("?", "List every key"),
+            ("q", "Leave the app; the service goes on downloading"),
         ),
     ),
+    (
+        "Keys in the command line",
+        (
+            ("Enter", "Run the command, then back to the list"),
+            ("Esc", "Back to the list"),
+            ("Up/Down", "Earlier and later commands"),
+            ("Tab", "Complete a command or URL"),
+            ("Left/Right", "Move the cursor"),
+            ("Backspace/Delete", "Delete a character"),
+        ),
+    ),
+    (
+        "Keys in the Output area",
+        (
+            ("Up/Down, k/j", "Scroll back or on by a line"),
+            ("PageUp/PageDown", "Scroll back or on by a page"),
+            ("Home/End", "Go to the first or the newest line"),
+            ("Tab, Esc", "Back to the list"),
+        ),
+    ),
+    (
+        "Keys anywhere",
+        (
+            ("Ctrl+L", "Clear the Output area"),
+            ("Ctrl+C", "Leave the app; the service goes on downloading"),
+        ),
+    ),
+)
+_HELP_SECTIONS += tuple(
+    (title, tuple((None, key, what) for key, what in rows))
+    for title, rows in _KEY_SECTIONS
 )
 
 _HELP_WIDTH = 2 + max(len(usage) for _, rows in _HELP_SECTIONS for _, usage, _ in rows)
@@ -1787,6 +2059,33 @@ def _help_feedback(parsed: ParsedCommand):
         lines += ["", f"[bold]{title}:[/]"]
         lines += [_help_row(usage, what) for _, usage, what in rows]
     return _text_rich("\n".join(lines) + "\n")
+
+
+def _keys_feedback() -> Text:
+    """Every key, by what has the keyboard: what ? shows (#174)."""
+    lines = ["", "[bold]Forge-DL Dashboard Keys:[/]"]
+    for title, rows in _KEY_SECTIONS:
+        lines += ["", f"[bold]{title}:[/]"]
+        lines += [_help_row(key, what) for key, what in rows]
+    return _text_rich("\n".join(lines) + "\n")
+
+
+def _one_line(text: str) -> str:
+    """Pasted ``text`` as one line of the command line: its lines joined by
+    spaces, so one URL a line is a URL a word."""
+    return " ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _pasted(text: str) -> str:
+    """The command a paste opens the command line with (#174): the pasted
+    line, after ``download `` unless it starts with a command or is the path
+    of a file of URLs, which typed alone downloads them; so a pasted URL, or
+    one URL a line, is a download of each."""
+    line = _one_line(text)
+    first = line.split(maxsplit=1)[0].lower() if line else ""
+    if ALIASES.get(first, first) in COMMANDS or (line and is_file_input(line)):
+        return line
+    return f"download {line}"
 
 
 # ---------------------------------------------------------------------------
@@ -1826,6 +2125,20 @@ class InteractiveDashboard:
         self._should_exit = False
         self._feedback: list[Text] = []
 
+        # What has the keyboard, as in htop (#174): the list at first. The
+        # selected download is kept by its id, so a row added or gone does
+        # not move the selection to another download, and by its place, for
+        # when it is gone. The list's window starts at _list_top, or shows the
+        # last rows while None; the Output area is scrolled _output_back lines
+        # back from its newest. _drawn is what the last draw showed.
+        self._keys = _LIST
+        self._selected: int | None = None
+        self._selected_at = 0
+        self._list_top: int | None = None
+        self._output_back = 0
+        self._drawn = _Drawn(start=0, rows=1, count=0, answers=1, back=0)
+        self._cancelling: int | None = None  # the download c asks y/n for
+
         # The single Application instance.
         self.app: Application | None = None
         self._console = Console()
@@ -1838,6 +2151,10 @@ class InteractiveDashboard:
     # -- key bindings (single input owner) ------------------------------
     def _build_bindings(self) -> None:
         kb = self._kb
+        listing = Condition(lambda: self._keys == _LIST)
+        typing = Condition(lambda: self._keys == _COMMAND)
+        reading = Condition(lambda: self._keys == _OUTPUT)
+        asking = Condition(lambda: self._keys == _CONFIRM)
 
         @kb.add("c-l")
         def _(event):
@@ -1847,11 +2164,144 @@ class InteractiveDashboard:
         def _(event):
             self._request_exit(event)
 
-        @kb.add("up")
+        # The list's keys (#174). An arrow moves the selected row, and the
+        # list's window scrolls once the row reaches its edge.
+        @kb.add("up", filter=listing)
+        @kb.add("k", filter=listing)
+        def _(event):
+            self._move(-1)
+
+        @kb.add("down", filter=listing)
+        @kb.add("j", filter=listing)
+        def _(event):
+            self._move(1)
+
+        @kb.add("pageup", filter=listing)
+        def _(event):
+            self._move_page(-1)
+
+        @kb.add("pagedown", filter=listing)
+        def _(event):
+            self._move_page(1)
+
+        @kb.add("home", filter=listing)
+        def _(event):
+            self._list_top = 0
+            self._select(0)
+
+        @kb.add("end", filter=listing)
+        def _(event):
+            self._list_top = None
+            self._select(len(self.state.snapshot.downloads) - 1)
+
+        @kb.add(" ", filter=listing)
+        def _(event):
+            self._act("pause")
+
+        @kb.add("c", filter=listing)
+        def _(event):
+            self._ask_cancel()
+
+        @kb.add("t", filter=listing)
+        def _(event):
+            self._act("retry")
+
+        @kb.add("v", filter=listing)
+        def _(event):
+            self._act("verify")
+
+        @kb.add("i", filter=listing)
+        def _(event):
+            self._act("info")
+
+        @kb.add("a", filter=listing)
+        def _(event):
+            self._open_command_line("download ")
+
+        @kb.add(":", filter=listing)
+        def _(event):
+            self._open_command_line("")
+
+        @kb.add(Keys.BracketedPaste, filter=listing)
+        def _(event):
+            self._open_command_line(_pasted(event.data))
+
+        @kb.add("tab", filter=listing)
+        def _(event):
+            self._give_keys(_OUTPUT)
+
+        @kb.add("?", filter=listing)
+        def _(event):
+            self._emit_feedback(_keys_feedback())
+
+        @kb.add("q", filter=listing)
+        def _(event):
+            self._request_exit(event)
+
+        # c's question: y cancels the download, any other key does not.
+        @kb.add("y", filter=asking)
+        @kb.add("Y", filter=asking)
+        def _(event):
+            self._answer_cancel(True)
+
+        @kb.add(Keys.Any, filter=asking)
+        @kb.add("escape", filter=asking, eager=True)
+        def _(event):
+            self._answer_cancel(False)
+
+        # The Output area's keys: they scroll it back through its lines.
+        @kb.add("up", filter=reading)
+        @kb.add("k", filter=reading)
+        def _(event):
+            self._scroll(1)
+
+        @kb.add("down", filter=reading)
+        @kb.add("j", filter=reading)
+        def _(event):
+            self._scroll(-1)
+
+        @kb.add("pageup", filter=reading)
+        def _(event):
+            self._scroll(max(1, self._drawn.answers))
+
+        @kb.add("pagedown", filter=reading)
+        def _(event):
+            self._scroll(-max(1, self._drawn.answers))
+
+        @kb.add("home", filter=reading)
+        def _(event):
+            self._scroll(_FIRST_LINE)
+
+        @kb.add("end", filter=reading)
+        def _(event):
+            self._scroll(-_FIRST_LINE)
+
+        @kb.add("tab", filter=reading)
+        @kb.add("escape", filter=reading, eager=True)
+        def _(event):
+            self._give_keys(_LIST)
+
+        # The command line's keys, open after a, : or a paste. Its Esc is not
+        # eager: Esc and a key after it are a count, as Esc - Left, or a Meta
+        # key, as Esc b; on its own it goes back to the list once the app's
+        # timeoutlen has passed (run_async).
+        @kb.add("escape", filter=typing)
+        def _(event):
+            self._close_command_line()
+
+        @kb.add(Keys.BracketedPaste, filter=typing)
+        def _(event):
+            # A paste of lines is one line, so one URL a line is a download
+            # of each; in an empty line, as a paste at the list opens it.
+            buffer = event.current_buffer
+            pasted = _pasted(event.data) if not buffer.text else _one_line(event.data)
+            buffer.insert_text(pasted)
+
+        @kb.add("up", filter=typing)
         def _(event):
             self.command.history_prev()
 
-        @kb.add("down")
+        @kb.add("down", filter=typing)
         def _(event):
             self.command.history_next()
 
@@ -1869,36 +2319,36 @@ class InteractiveDashboard:
         # code point at a time, Ctrl+B stepped into ☝🏽 as Left did, and Ctrl+D
         # between ☝ and its skin tone deleted the tone only (#171). Ctrl+H is
         # Backspace.
-        @kb.add("left")
-        @kb.add("c-b")
+        @kb.add("left", filter=typing)
+        @kb.add("c-b", filter=typing)
         def _(event):
             buffer = event.current_buffer
             buffer.cursor_position = _left_of(
                 buffer.text, buffer.cursor_position, event.arg
             )
 
-        @kb.add("right")
-        @kb.add("c-f")
+        @kb.add("right", filter=typing)
+        @kb.add("c-f", filter=typing)
         def _(event):
             buffer = event.current_buffer
             buffer.cursor_position = _right_of(
                 buffer.text, buffer.cursor_position, event.arg
             )
 
-        @kb.add("backspace")
+        @kb.add("backspace", filter=typing)
         def _(event):
             buffer = event.current_buffer
             _delete_to(buffer, _left_of(buffer.text, buffer.cursor_position, event.arg))
 
-        @kb.add("delete")
-        @kb.add("c-d")
+        @kb.add("delete", filter=typing)
+        @kb.add("c-d", filter=typing)
         def _(event):
             buffer = event.current_buffer
             _delete_to(
                 buffer, _right_of(buffer.text, buffer.cursor_position, event.arg)
             )
 
-        @kb.add("tab")
+        @kb.add("tab", filter=typing)
         def _(event):
             # Complete the command word on first Tab; on second Tab (when the
             # buffer is a bare URL prefix) complete the URL.
@@ -1909,39 +2359,186 @@ class InteractiveDashboard:
                 self.command.complete_command(text)
 
     def _on_enter(self, buf) -> None:
-        """Buffer accept-handler: pressing Enter submits the command."""
+        """Buffer accept-handler: pressing Enter submits the command, and the
+        list has the keyboard again (#174)."""
         text = self.command.text
         command = self.command.parse(text).command
         result = self.command.submit()
+        self._close_command_line()
         if command == "clear":
             # A typed 'clear' empties the output area, as Ctrl+L does.
             self._clear_output()
             return
-        if result is not None:
-            feedback_text = getattr(result, "plain", getattr(result, "text", "")) or ""
-            if feedback_text.strip():
-                self._emit_feedback(result)
+        self._show(result)
         # The parsed command, as for its answer: q, quit and exit in any case
         # leave, as they say they do (#80).
         if command == "exit":
             self._request_exit(None)
 
+    def _show(self, result) -> None:
+        """Show a command's feedback known at once, if it has any text."""
+        if result is not None:
+            feedback_text = getattr(result, "plain", getattr(result, "text", "")) or ""
+            if feedback_text.strip():
+                self._emit_feedback(result)
+
+    # -- what has the keyboard (#174) ------------------------------------
+    def _give_keys(self, keys: str) -> None:
+        """Give the keyboard to ``keys``: the list, the Output area or c's
+        question. The key bar has the focus then, so no key edits the
+        command line, which is not shown."""
+        self._keys = keys
+        self.command.set_text("")
+        self.command.history.reset()
+        self._layout.focus(self._key_bar_window)
+        self.trigger_refresh()
+
+    def _open_command_line(self, text: str) -> None:
+        """Open the command line with ``text`` typed, the cursor at its end;
+        Up recalls the last command."""
+        self._keys = _COMMAND
+        self.command.set_text(text)
+        self.command.history.reset()
+        self._layout.focus(self._input_window)
+        self.trigger_refresh()
+
+    def _close_command_line(self) -> None:
+        """Close the command line, what it holds dropped: the list has the
+        keyboard again."""
+        if self._keys == _COMMAND:
+            self._give_keys(_LIST)
+
+    def _key_bar_keys(self) -> tuple[str, tuple[_Key, ...]]:
+        """What the key bar shows: a question, if any, and the keys of what
+        has the keyboard."""
+        if self._keys == _COMMAND:
+            return "", _COMMAND_KEYS
+        if self._keys == _OUTPUT:
+            return "", _OUTPUT_KEYS
+        if self._keys == _CONFIRM:
+            return f"Cancel download #{self._cancelling}?", _CONFIRM_KEYS
+        return "", _LIST_KEYS
+
+    # -- the selected download (#174) ------------------------------------
+    def _selection(self, downloads: tuple[DownloadView, ...]) -> int | None:
+        """The selected row's place among ``downloads``; None with none. The
+        newest is selected at first; a selected download that is gone gives
+        its place to the one now there."""
+        if not downloads:
+            return None
+        for at, download in enumerate(downloads):
+            if download.id == self._selected:
+                self._selected_at = at
+                return at
+        if self._selected is None:
+            at = len(downloads) - 1
+        else:
+            at = min(self._selected_at, len(downloads) - 1)
+        self._selected, self._selected_at = downloads[at].id, at
+        return at
+
+    def _selected_download(self) -> DownloadView | None:
+        downloads = self.state.snapshot.downloads
+        at = self._selection(downloads)
+        return None if at is None else downloads[at]
+
+    def _select(self, at: int) -> None:
+        """Select the row at ``at``, kept within the list."""
+        downloads = self.state.snapshot.downloads
+        if downloads:
+            at = max(0, min(at, len(downloads) - 1))
+            self._selected, self._selected_at = downloads[at].id, at
+            self.trigger_refresh()
+
+    def _move(self, rows: int) -> None:
+        """Move the selected row by ``rows``, up when negative."""
+        at = self._selection(self.state.snapshot.downloads)
+        if at is not None:
+            self._select(at + rows)
+
+    def _move_page(self, pages: int) -> None:
+        """Move the selected row by a page of the rows shown, and the list's
+        window with it, so the row keeps its place in the window."""
+        downloads = self.state.snapshot.downloads
+        at = self._selection(downloads)
+        if at is None:
+            return
+        to = max(0, min(at + pages * max(1, self._drawn.rows), len(downloads) - 1))
+        self._list_top = max(0, self._drawn.start + to - at)
+        self._select(to)
+
+    def _act(self, command: str) -> None:
+        """Run ``command`` on the selected download, as if typed with its
+        number: pause resumes a download that is paused."""
+        selected = self._selected_download()
+        if selected is None:
+            return
+        if command == "pause" and selected.status == DownloadStatus.PAUSED:
+            command = "resume"
+        self._run(command, selected.id)
+
+    def _run(self, command: str, download_id: int) -> None:
+        """Run ``command`` on a download, its answer shown in Output."""
+        executor = self.command.executor
+        if executor is not None:
+            raw = f"{command} {download_id}"
+            parsed = ParsedCommand(raw=raw, command=command, args=[str(download_id)])
+            self._show(executor.submit(parsed, self.command))
+
+    def _ask_cancel(self) -> None:
+        """Ask y/n on the key bar whether to cancel the selected download."""
+        selected = self._selected_download()
+        if selected is not None:
+            self._cancelling = selected.id
+            self._give_keys(_CONFIRM)
+
+    def _answer_cancel(self, yes: bool) -> None:
+        """c's answer: y cancels the download it asked about."""
+        download_id, self._cancelling = self._cancelling, None
+        self._give_keys(_LIST)
+        if yes and download_id is not None:
+            self._run("cancel", download_id)
+
+    def _scroll(self, lines: int) -> None:
+        """Scroll the Output area ``lines`` back, on when negative; the draw
+        keeps it within the answers' lines."""
+        self._output_back = max(0, self._output_back + lines)
+        self.trigger_refresh()
+
+    def _on_drawn(self, drawn: _Drawn) -> None:
+        """Keep what the output area showed: the list's window and the
+        Output area's scroll as drawn, within the list and the answers. A
+        window that shows the last row keeps showing the last rows, so a new
+        download shows."""
+        self._drawn = drawn
+        if drawn.rows and self.state.snapshot.downloads:
+            last = drawn.start + drawn.rows >= drawn.count
+            self._list_top = None if last else drawn.start
+        self._output_back = drawn.back
+
     # -- layout ----------------------------------------------------------
     def _build_layout(self) -> None:
-        # Command input line at the bottom, bound to the CommandInterface's
-        # Buffer so key bindings can read/edit it.
+        # The command line, bound to the CommandInterface's Buffer so key
+        # bindings can read/edit it, shown only while it is open (#174).
         self._input_window = _InputLine(self.command.buffer)
         # Accept-handler: pressing Enter submits the command.
         self.command.buffer.accept_handler = self._on_enter
-        # Stack the render output above the input line.
+        # The key bar, on the bottom line: it has the focus while the command
+        # line is closed.
+        self._key_bar_window = Window(
+            _KeyBar(self._key_bar_keys), height=1, always_hide_cursor=True
+        )
+        typing = Condition(lambda: self._keys == _COMMAND)
+        # Stack the render output above the command line and the key bar.
         self._layout = Layout(
             HSplit(
                 [
                     self._output_container,
-                    self._input_window,
+                    ConditionalContainer(self._input_window, filter=typing),
+                    self._key_bar_window,
                 ]
             ),
-            focused_element=self._input_window,
+            focused_element=self._key_bar_window,
         )
 
     def _render_output(self) -> Window:
@@ -1956,13 +2553,15 @@ class InteractiveDashboard:
         """
         snapshot: AppSnapshot = self.state.snapshot
         screen = self._screen(snapshot)
-        return _FlagWindow(_ScreenControl(self._console, screen), wrap_lines=True)
+        control = _ScreenControl(self._console, screen, self._on_drawn)
+        return _FlagWindow(control, wrap_lines=True)
 
     # -- rendering (single render owner) --------------------------------
     def _screen(self, snapshot: AppSnapshot) -> _Screen:
         """Turn a snapshot into the output area's parts (the only screen
         writer): the title, the service line, a row for each download, the
-        count line and the last 10 answers (:class:`_Screen`)."""
+        count line and the answers kept, the last 60 (:class:`_Screen`); the
+        selected row, the list's window and the Output area's scroll."""
         conn = snapshot.connection
         if conn.service_connected and conn.service_stopping:
             # A stop waits for the running downloads and the service starts no
@@ -1979,20 +2578,29 @@ class InteractiveDashboard:
             service = "Service: [red]STOPPED[/]"
 
         downloads = snapshot.downloads
+        selected = self._selection(downloads)
         return _Screen(
             title="[bold cyan]Forge-DL - CLI Dashboard[/]",
             service=service,
-            rows=partial(self._download_rows, downloads),
+            rows=partial(self._download_rows, downloads, selected=selected),
             count=f"[black]Downloads: {len(downloads)}[/]",
-            answers=tuple(self._feedback[-10:]),
+            answers=tuple(self._feedback),
+            selected=selected,
+            top=self._list_top,
+            back=self._output_back,
+            output_keys=self._keys == _OUTPUT,
         )
 
     def _download_rows(
-        self, downloads: tuple[DownloadView, ...], width: int | None
+        self,
+        downloads: tuple[DownloadView, ...],
+        width: int | None,
+        selected: int | None = None,
     ) -> tuple[str, ...]:
         """A row for each of ``downloads``, for a window ``width`` cells wide
         (None: one as wide as the names need); with none, the line that says
-        so.
+        so. The row at ``selected`` is drawn in reverse video, without its
+        colours, as the command line is drawn (#174).
 
         The name column (:func:`_name_column`) is as wide as the longest name,
         at most 30 cells, and gives way to the window's width: while a download
@@ -2010,7 +2618,7 @@ class InteractiveDashboard:
         each row takes more than a line whatever its name.
         """
         if not downloads:
-            return ("[black]No downloads. Type 'help' for commands.[/]",)
+            return ("[black]No downloads. Press a to add one, ? for the keys.[/]",)
         room = None
         if width is not None:
             running = any(dl.status == DownloadStatus.DOWNLOADING for dl in downloads)
@@ -2025,7 +2633,10 @@ class InteractiveDashboard:
                 None,
             )
         name_width = _name_column((dl.filename for dl in downloads), room)
-        return tuple(self._render_download_row(dl, name_width) for dl in downloads)
+        rows = [self._render_download_row(dl, name_width) for dl in downloads]
+        if selected is not None:
+            rows[selected] = _styled(Text.from_markup(rows[selected]).plain, "reverse")
+        return tuple(rows)
 
     def _render(self, snapshot: AppSnapshot) -> Text:
         """The output area for ``snapshot`` as one text, all of it: what a
@@ -2114,11 +2725,14 @@ class InteractiveDashboard:
         # Keep the feedback list bounded.
         if len(self._feedback) > 60:
             self._feedback = self._feedback[-60:]
+        # A new answer shows: the Output area goes back to its newest line.
+        self._output_back = 0
         self.trigger_refresh()
 
     def _clear_output(self) -> None:
         self.command._feedback.clear()
         self._feedback.clear()
+        self._output_back = 0
         self.trigger_refresh()
 
     # -- exit ------------------------------------------------------------
@@ -2168,6 +2782,13 @@ class InteractiveDashboard:
             mouse_support=True,
             min_redraw_interval=0.05,
         )
+        # Esc goes back to the list (#174). prompt_toolkit takes a lone Esc as
+        # the key once no byte followed it for ttimeoutlen (0.5 s by default),
+        # and the command line's Esc, a count's or a Meta key's start too, once
+        # no key followed it for timeoutlen (1 s): 1.5 s in all, made 0.55 s.
+        # A key's bytes, and Esc with a key after it, come in one read.
+        self.app.ttimeoutlen = 0.05
+        self.app.timeoutlen = 0.5
         # Subscribe so the first snapshot renders immediately and any future
         # producer update refreshes the screen.
         def _on_update(snapshot: AppSnapshot):

@@ -24,6 +24,7 @@ import io
 import os
 import re
 import signal
+from dataclasses import replace
 from types import MappingProxyType
 
 import prompt_toolkit.layout.screen
@@ -43,6 +44,7 @@ from rich.console import Console
 from rich.text import Span, Text
 
 from forgedl.interactive.app import (
+    _EMOJI_SECOND,
     _SECOND,
     CommandExecutor,
     InteractiveDashboard,
@@ -54,6 +56,7 @@ from forgedl.interactive.app import (
     _lines,
     _MarkSeconds,
     _name_column,
+    _PadEmoji,
     _seconds,
     _widened_text,
 )
@@ -86,6 +89,7 @@ NARROW_BASES = frozenset(
     "\U0001f3cb\U0001f3cc\U0001f574\U0001f575\U0001f590"
 )
 VS16 = "\N{VARIATION SELECTOR-16}"  # the character before it as an emoji
+ZWJ = "\N{ZERO WIDTH JOINER}"  # joins the emoji on either side into one
 
 # A control sequence (its parameters and final byte), another escape, or one
 # character.
@@ -249,6 +253,12 @@ class _Tmux(_Vt):
     the last column, so a flag in the last two columns shows only its first
     regional indicator. An emoji that takes a skin tone takes 2 cells, also
     one Unicode counts as 1, as ☝.
+
+    VS16 and a ZWJ go into the character that ends right before the cursor,
+    whatever moved the cursor there, and are dropped where none does. VS16
+    makes a character of 1 cell take 2, as ❤️, over the cell after it. A ZWJ
+    joins the character after it into the one before, which keeps its cells:
+    🏋🏽‍♀️ takes the 2 of 🏋🏽.
     """
 
     WIDE = NARROW_BASES
@@ -260,11 +270,18 @@ class _Tmux(_Vt):
         super().__init__(columns, rows, flag=2)
 
     def _put(self, char: str) -> None:
+        line, left = self.cells[self.y], self._left()
+        if char in (VS16, ZWJ) or (left is not None and line[left].endswith(ZWJ)):
+            if left is not None:
+                line[left] += char
+                if char == VS16 and self._width(left) == 1 and self.x < self.columns:
+                    self._erase(self.y, self.x, self.x + 1)
+                    line[self.x] = ""
+                    self.x += 1
+            return
         if char not in REGIONAL_INDICATORS:
             super()._put(char)
             return
-        line = self.cells[self.y]
-        left = self._left()
         if (
             left is not None
             and len(line[left]) < self.MOST
@@ -770,6 +787,198 @@ class TestASkinToneOnANarrowEmoji:
 
         assert content.plain.replace(VS16, "") == POINTING + " x"
         assert content.spans == [Span(0, len(content.plain) - 2, "bold")]
+
+
+VICTORY = "\U0000270c" + TONE  # ✌🏽: a victory hand with a skin tone
+
+
+class TestASkinToneOnANarrowEmojiTyped:
+    """Line 2 of #167's QA digest: ``download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin``
+    typed at 80x24 in tmux 3.4 read ``.../f/ -in x.bin``: the app gave ☝🏽 the
+    2 cells tmux 3.4 draws it in only in the output area, and in the input line
+    the cell after it, written at its counted column, erased it."""
+
+    async def test_the_line_shows_each(self) -> None:
+        """Rich 13 counts each as 3 cells: tmux 3.4 leaves the last blank."""
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + POINTING + "-in" + VICTORY + "x.bin"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("x.bin"))
+            typed_at = played.terminal.x
+
+        cells = _toned_cells()
+        blank = " " * (cells - 2)
+        assert typed[-1] == start + POINTING + blank + "-in" + VICTORY + blank + "x.bin"
+        line = played.terminal.cells[23]
+        assert _column(line, "-in") == len(start) + cells
+        assert _column(line, "x.bin") == len(start) + 2 * cells + 3
+        assert typed_at == len(start) + 2 * cells + 8
+
+    @pytest.mark.skipif(
+        _toned_cells() == 3, reason="Rich 13 counts ☝🏽 as prompt_toolkit does"
+    )
+    def test_a_cell_is_put_after_each(self) -> None:
+        """In the input line's text, in the style of the emoji, as its second
+        cell; the cursor after the emoji is after that cell."""
+        fragments = [("", "a" + POINTING + "b"), ("bold", VICTORY)]
+        ti = TransformationInput(None, Document(), 0, lambda i: i, fragments, 9, 1)
+
+        padded = _PadEmoji().apply_transformation(ti)
+
+        assert [(style.split(), text) for style, text, *_ in padded.fragments] == [
+            ([], "a"),
+            ([], POINTING[0]),
+            ([], TONE),
+            ([_EMOJI_SECOND], " "),
+            ([], "b"),
+            (["bold"], VICTORY[0]),
+            (["bold"], TONE),
+            (["bold", _EMOJI_SECOND], " "),
+        ]
+        assert list(map(padded.source_to_display, range(7))) == [0, 1, 2, 4, 5, 6, 8]
+        assert list(map(padded.display_to_source, range(9))) == [
+            0,
+            1,
+            2,
+            3,
+            3,
+            4,
+            5,
+            6,
+            6,
+        ]
+
+
+FEMALE ="♀" + VS16  # ♀️: a female sign, as an emoji
+LIFTER = "\U0001f3cb" + TONE  # 🏋🏽: a person lifting weights, with a skin tone
+# 🏋🏽‍♀️: a woman lifting weights, with a skin tone: 🏋🏽 and ♀️ joined by a ZWJ.
+LIFTING = LIFTER + ZWJ + FEMALE
+
+
+def _column(cells: list[str], text: str) -> int:
+    """The column ``text`` starts at in a terminal's line of ``cells``."""
+    return next(
+        x for x in range(len(cells)) if "".join(cells[x : x + len(text)]) == text
+    )
+
+
+class TestAnEmojiJoinedByAZwj:
+    """Line 1 of #167's QA digest: ``download -o 🏋🏽‍♀️-mine.bin`` of a slow
+    URL, then a slow plain one, at 80x24 in tmux 3.4. Row #1's ``downloading``
+    was 1 column right of row #2's: the app put a cell after 🏋🏽, as after ☝🏽,
+    where Rich 15 counts the whole emoji, its ZWJ and ♀️ with it, as 2 cells,
+    and tmux 3.4 draws it in 2."""
+
+    async def test_its_row_lines_up(self) -> None:
+        """Rich 13 counts 🏋🏽‍♀️ as 4 cells: tmux 3.4 leaves the last 2 blank."""
+        mine = LIFTING + "-mine.bin"
+        plain = replace(_thumbs(132, 12.3 * 1024, "plain.bin"), id=2)
+        played = _Played(_Tmux(80, 24))
+        async with played.running([_thumbs(132, 12.3 * 1024, mine), plain]):
+            lines = await played.until(lambda drawn: "Downloads: 2" in drawn)
+            drawn = played.drawn()
+
+        end = " downloading ##------------------  13.2% 12.3 KB/s"
+        blank = " " * (cell_len(LIFTING) - 2)
+        assert lines[3:6] == [
+            "  #1    " + LIFTING + blank + "-mine.bin" + end,
+            "  #2    " + "plain.bin".ljust(cell_len(mine)) + end,
+            "Downloads: 2",
+        ]
+        assert drawn[3] == "  #1    " + LIFTING + "-mine.bin" + end
+        rows = played.terminal.cells[3:5]
+        assert [_column(cells, end) for cells in rows] == [8 + cell_len(mine)] * 2
+
+    def test_it_is_one_character_of_the_screen(self) -> None:
+        """In the cells Rich counts, written whole after they are erased: in
+        tmux 3.4, ♀️ written apart went into the second cell of 🏋🏽."""
+        counted = cell_len(LIFTING)
+        line = _lines(Console(), Text("a" + LIFTING + "b"), 8)
+
+        cells, escapes = _laid(line[0], 8)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 2]] == [
+            ("a", 1),
+            (LIFTING, counted),
+            *[("", 0)] * (counted - 1),
+            ("b", 1),
+        ]
+        assert escapes[1] == f"\x1b[2G\x1b[{counted}X\x1b[2G"
+        assert escapes[counted + 1] == f"\x1b[{counted + 2}G"
+
+
+HEART = "❤" + VS16  # ❤️: a heart, as an emoji
+# Rich 13 counts VS16 as no cell, so ❤️ as 1, as prompt_toolkit does.
+rich_counts_vs16 = pytest.mark.skipif(
+    cell_len(HEART) == 1, reason="Rich 13 counts VS16 as no cell"
+)
+
+
+class TestAnEmojiWithVs16:
+    """Line 3 of #167's QA digest: downloads named 👍🏽❤️love.bin,
+    🇯🇵❤️tokyo.bin and 🏋🏽‍♀️-lift.bin, which loses its ZWJ, in tmux 3.4 read
+    '👍🏽❤️ ove.bin', '🇯🇵❤️ okyo.bin' and '🏋🏽♀️ lift.bin': tmux 3.4 draws a
+    character of 1 cell with VS16 in 2, Rich 15 counts 2, prompt_toolkit
+    counted 1, and the cell after it, written at its counted column, went into
+    its second cell."""
+
+    @rich_counts_vs16
+    async def test_each_row_shows_its_name(self) -> None:
+        names = [
+            THUMB + HEART + "love.bin",
+            FLAG + HEART + "tokyo.bin",
+            LIFTER + FEMALE + "-lift.bin",
+        ]
+        played = _Played(_Tmux(80, 24))
+        async with played.running(names):
+            lines = await played.until(lambda drawn: "Downloads: 3" in drawn)
+
+        # 👍🏽, 🇯🇵, ❤️, ♀️ and 🏋🏽 take 2 cells each: the names 12, 13 and 13.
+        pads = [" ", "", ""]
+        rows = [
+            f"  #{i:<4} {name}{pad} completed   {'#' * 20} 100.0%"
+            for i, (name, pad) in enumerate(zip(names, pads, strict=True), 1)
+        ]
+        assert lines[3:7] == [*rows, "Downloads: 3"]
+        cells = played.terminal.cells[3:6]
+        assert [_column(line, " completed") for line in cells] == [8 + 13] * 3
+
+    @rich_counts_vs16
+    async def test_the_input_line_shows_it(self) -> None:
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + FLAG + HEART + "x.bin"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("x.bin"))
+            typed_at = played.terminal.x
+
+        assert typed[-1] == url
+        assert _column(played.terminal.cells[23], "x.bin") == len(start) + 4
+        assert typed_at == len(start) + 9
+
+    def test_it_takes_the_cells_rich_counts(self) -> None:
+        """One character of the screen, also as the cell after a run of
+        flags, which takes the run's class."""
+        counted = cell_len(HEART)
+        line = _lines(Console(), Text(FLAG + HEART + "t"), 7)
+
+        cells, escapes = _laid(line[0], 7)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 3]] == [
+            (FLAG, 2),
+            ("", 0),
+            (HEART, counted),
+            *[("", 0)] * (counted - 1),
+            ("t", 1),
+        ]
+        assert _tag(cells[2]) == _tag(cells[0])
+        assert escapes[2] == "\x1b[3G"
+        assert escapes[counted + 2] == f"\x1b[{counted + 3}G"
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

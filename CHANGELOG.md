@@ -695,6 +695,25 @@ is made.
   in 2, and the cell after it, written at its counted column, erased it: a slow
   download named `☝🏽-up-long-name-for-row.bin` at 80x24 in tmux 3.4 showed its row as
   ` -up-long-name-for-…`. Such an emoji with a skin tone now takes 2 cells (#157).
+- The interactive app lines up the row of a download named with an emoji that a
+  zero-width joiner makes of a toned emoji and another (🏋🏽‍♀️ 🕵🏻‍♂️), as `download
+  -o` keeps it. The app took a cell more for it than Rich lays it out in: at 80x24 in
+  tmux 3.4, the row of a slow download `-o 🏋🏽‍♀️-mine.bin` had its `downloading` 1
+  column right of a slow plain download's, and a row as wide as the window wrapped its
+  last cell. Such an emoji now takes the 2 cells Rich counts and tmux 3.4 draws it in
+  (#167).
+- The interactive app's input line shows an emoji that Unicode counts as 1 cell with
+  a skin tone (☝🏽 ✌🏽), as the output area does. It took 2 cells in the output area
+  only: in the input line the cell after it, written at its counted column, erased it,
+  and `download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin` typed at 80x24 in tmux 3.4
+  read `.../f/ -in x.bin` (#167).
+- The interactive app shows the character after an emoji with a variation selector 16
+  (❤️ ♀️ ♂️) in a line with a flag or a skin tone. tmux 3.4 draws such an emoji in 2
+  cells, Rich 15 counts 2 and prompt_toolkit counted 1, so the cell after it, written
+  at its counted column, went into its second cell: downloads named `👍🏽❤️love.bin`,
+  `🇯🇵❤️tokyo.bin` and `🏋🏽♀️-lift.bin` read `👍🏽❤️ ove.bin`, `🇯🇵❤️ okyo.bin`
+  and `🏋🏽♀️ lift.bin`. Such an emoji now takes 2 cells, also in the input line; with
+  Rich 13, which counts it as 1 cell, it still takes 1 (#167).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

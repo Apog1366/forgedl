@@ -202,7 +202,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   so in a window of 70 columns or more each row takes one line, its speed at its end,
   also when its name has an emoji with a skin tone (👍🏽), which took 2 more cells to
   prompt_toolkit than to Rich (#157). An emoji Unicode counts as 1 cell shows with its
-  skin tone (☝🏽), in the 2 cells tmux 3.4 draws it in (#157).
+  skin tone (☝🏽), in the 2 cells tmux 3.4 draws it in (#157), and one a zero-width
+  joiner makes of others (🏋🏽‍♀️) in the 2 cells Rich counts (#167). An emoji with a
+  variation selector 16 (❤️) takes its 2 cells, and the text after it shows (#167).
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
   Where it goes on between a flag's two regional indicators, the flags after them
@@ -219,7 +221,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - The input line shows the typed text from its start in a window wide enough for it,
   also after the window was narrower and after a long command from the history (#154).
   A text with flags shows as typed, with no old text after it, also in tmux 3.4,
-  and so do the flags after one its sideways scroll cuts (#157).
+  and so do the flags after one its sideways scroll cuts (#157). An emoji Unicode
+  counts as 1 cell shows with its skin tone (☝🏽), as in the output area, and so does
+  an emoji with a variation selector 16 (❤️) (#167).
 - Its service I/O on one asyncio loop: a slow command blocks neither typing nor the
   list, and commands run side by side (#7).
 - It shows when the service is gone and reconnects by itself.

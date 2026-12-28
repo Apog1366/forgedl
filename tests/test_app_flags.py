@@ -1268,6 +1268,7 @@ class TestAKeycap:
 
 
 LEFT, RIGHT, BACKSPACE, DELETE = "\x1b[D", "\x1b[C", "\x7f", "\x1b[3~"
+HOME, ESC_MINUS = "\x1b[H", "\x1b-"
 
 
 class TestTheCursorStepsOverAnEmoji:
@@ -1337,6 +1338,57 @@ class TestTheCursorStepsOverAnEmoji:
         assert [_right_of(text, i) for i in starts] == [1, 3, 4, 7, 8, 11, 11]
         assert (_left_of(text, 2), _right_of(text, 2)) == (1, 3)
         assert (_left_of(text, 11, 2), _right_of(text, 0, 3)) == (7, 4)
+
+    def test_a_negative_count_goes_the_other_way(self) -> None:
+        """As prompt_toolkit's own Left and Right do (Esc - Left); a count of
+        0 stays, even inside an emoji."""
+        text = "a" + POINTING + "b" + TECHNOLOGIST + "c" + KEYCAPS["1"]
+
+        assert [_left_of(text, i, -1) for i in (0, 1, 7, 11)] == [1, 3, 8, 11]
+        assert [_right_of(text, i, -1) for i in (0, 1, 7, 11)] == [0, 0, 4, 8]
+        assert (_left_of(text, 1, -3), _right_of(text, 11, -2)) == (7, 7)
+        assert (_left_of(text, 2, 0), _right_of(text, 2, 0)) == (2, 2)
+
+    @pytest.mark.parametrize(
+        ("keys", "text"),
+        [
+            (ESC_MINUS + LEFT + "Z", "abc" + POINTING + "defZ"),
+            (LEFT * 4 + ESC_MINUS + LEFT + "Z", "abc" + POINTING + "Zdef"),
+            (HOME + ESC_MINUS + RIGHT + "Z", "Zabc" + POINTING + "def"),
+            (LEFT * 3 + ESC_MINUS + RIGHT + "Z", "abcZ" + POINTING + "def"),
+            (LEFT * 4 + ESC_MINUS + BACKSPACE, "abcdef"),
+            (LEFT * 4 + ESC_MINUS + "2" + BACKSPACE, "abcef"),
+            (LEFT * 3 + ESC_MINUS + DELETE, "abcdef"),
+            (LEFT * 2 + ESC_MINUS + "2" + DELETE, "abcef"),
+        ],
+        ids=[
+            "left at the end",
+            "left",
+            "right at the start",
+            "right",
+            "backspace",
+            "backspace by 2",
+            "delete",
+            "delete by 2",
+        ],
+    )
+    async def test_a_negative_count(self, keys: str, text: str) -> None:
+        """Esc - before a key takes it the other way, ☝🏽 whole: a Left is a
+        Right, a Backspace a Delete, and back. Left at the end raised
+        IndexError, Backspace failed prompt_toolkit's assertion, Delete took
+        all but the last character after the cursor."""
+        typed = "abc" + POINTING + "def"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            buffer = played.dashboard.command.buffer
+            played.pipe.send_text(typed)
+            await _until(lambda: buffer.text == typed)
+            played.pipe.send_text(keys)
+            await _until(lambda: buffer.text == text)
+            blank = " " * (_toned_cells() - 2)
+            shown = text.replace(POINTING, POINTING + blank)
+            await played.until(lambda drawn: drawn[-1] == shown)
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

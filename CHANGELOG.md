@@ -734,7 +734,9 @@ is made.
   tone, what a zero-width joiner joins to it or its keycap mark as one character. Left
   stepped into ☝🏽 one code point at a time: at 80x24 in tmux 3.4, `abc☝🏽defghi`
   typed, Left 7 times and Z typed read `abc☝Zd fghi` until a resize, and Backspace
-  right after ☝🏽 deleted its skin tone only and left the cursor 1 cell right (#169).
+  right after ☝🏽 deleted its skin tone only and left the cursor 1 cell right. A count
+  before one of them (Esc 3 Left) takes so many characters, and a negative one (Esc -
+  Left) goes the other way, as prompt_toolkit's own keys do (#169).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

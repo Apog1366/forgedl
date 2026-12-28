@@ -617,16 +617,38 @@ def _starts(text: str) -> list[int]:
 
 def _left_of(text: str, i: int, count: int = 1) -> int:
     """Where the cursor at ``i`` in ``text`` goes ``count`` characters left:
-    before an emoji with its skin tone, as ☝🏽, not between them (#169)."""
+    before an emoji with its skin tone, as ☝🏽, not between them (#169). A
+    negative count goes right, as prompt_toolkit's own Left does (Esc - Left),
+    and a count of 0 stays."""
+    if count < 0:
+        return _right_of(text, i, -count)
+    if count == 0:
+        return i
     starts = _starts(text)
     return starts[max(0, bisect_left(starts, i) - count)]
 
 
 def _right_of(text: str, i: int, count: int = 1) -> int:
     """Where the cursor at ``i`` in ``text`` goes ``count`` characters right:
-    after an emoji with what goes with it (#169)."""
+    after an emoji with what goes with it (#169). A negative count goes left,
+    and a count of 0 stays."""
+    if count < 0:
+        return _left_of(text, i, -count)
+    if count == 0:
+        return i
     starts = _starts(text)
     return starts[min(len(starts) - 1, bisect_right(starts, i) + count - 1)]
+
+
+def _delete_to(buffer: Buffer, place: int) -> None:
+    """Delete the text between ``buffer``'s cursor and ``place``, on either
+    side of it: with a negative count, Backspace deletes after the cursor and
+    Delete before it, as prompt_toolkit's own Backspace does (#169)."""
+    at = buffer.cursor_position
+    if place < at:
+        buffer.delete_before_cursor(at - place)
+    else:
+        buffer.delete(place - at)
 
 
 def _moved(places: list[int], i: int) -> int:
@@ -1753,7 +1775,9 @@ class InteractiveDashboard:
         # it as one character (_left_of, _right_of). One code point at a time,
         # Left stepped into ☝🏽, a letter typed there left the skin tone after
         # it, which tmux 3.4 draws in 2 cells of its own, and Backspace after
-        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169).
+        # ☝🏽 left ☝, 2 cells to tmux 3.4 and 1 to the app (#169). A count
+        # before a key (Esc 3 Left) takes so many, and a negative one (Esc -
+        # Left) goes the other way, as prompt_toolkit's own keys do.
         @kb.add("left")
         def _(event):
             buffer = event.current_buffer
@@ -1771,14 +1795,14 @@ class InteractiveDashboard:
         @kb.add("backspace")
         def _(event):
             buffer = event.current_buffer
-            start = _left_of(buffer.text, buffer.cursor_position, event.arg)
-            buffer.delete_before_cursor(buffer.cursor_position - start)
+            _delete_to(buffer, _left_of(buffer.text, buffer.cursor_position, event.arg))
 
         @kb.add("delete")
         def _(event):
             buffer = event.current_buffer
-            end = _right_of(buffer.text, buffer.cursor_position, event.arg)
-            buffer.delete(end - buffer.cursor_position)
+            _delete_to(
+                buffer, _right_of(buffer.text, buffer.cursor_position, event.arg)
+            )
 
         @kb.add("tab")
         def _(event):

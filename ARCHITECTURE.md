@@ -93,7 +93,10 @@ A `Download` is one file: `id`, `url`, `output_path`, `status`, `total_bytes` (N
 while unknown), `downloaded_bytes`, the server's `etag` and `last_modified`, `error`,
 `created_at` and `updated_at` (Unix seconds), its `chunks`, and the results of `verify`:
 `actual_size`, `verified_size`, `sha256`, `expected_sha256`, `verified_at` and
-`verification_error`.
+`verification_error`. `updated_at` is the time of its last change: the database
+writes it as each change of status is saved (section 10.1), and a verify that
+changes a verification value sets it (section 6.4). `list` shows the downloads
+updated last first, and `info` shows it as Updated.
 
 A `Chunk` is a byte range of one download, half-open: `start_byte` is in it,
 `end_byte` is not. It has `id` (1, 2, ... within its download), `downloaded_bytes`,
@@ -1254,6 +1257,14 @@ CREATE TABLE chunks (
 
 - A download is written with its chunks in one transaction, and a chunk plan is
   replaced whole (`replace_chunks`); deleting a download deletes its chunks.
+- A save that changes a download's status (`update_download`) writes the time now as
+  its `updated_at`, whichever path saves it: the downloader as it starts it, the
+  service's commands, its record of a completion or a failure, and a verify. Every
+  change of status is saved there, so none is missed. Any other save writes the later
+  of the record's `updated_at` and the saved copy's, so it never goes back: a task
+  stopped by a pause then saves, paused, the copy it held before the pause, whose
+  time is older than the pause's (#176). The saved copy takes the time written. The time comes from
+  the database's `clock` (`time.time` unless given), which recovery uses too.
 - At the service's start, every download that was pending, downloading or verifying,
   and each of its chunks that was downloading or verifying, is marked paused
   (`recover_interrupted_downloads`). Nothing resumes it until a `resume`. A pending

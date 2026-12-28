@@ -578,9 +578,11 @@ def test_a_repeat_pass_seconds_later_changes_nothing(svc, monkeypatch):
 
 
 def _set_updated_at(svc, when: int) -> None:
-    record = svc.database.get_download(1)
-    record.updated_at = when
-    svc.database.update_download(record)
+    """Put the record's ``updated_at`` back to ``when``, as an older record
+    holds it: a save never takes it back (#176), so it is written directly."""
+    connection = svc.database.connection
+    connection.execute("UPDATE downloads SET updated_at = ? WHERE id = 1", (when,))
+    connection.commit()
 
 
 def test_a_verify_that_changes_the_record_moves_its_updated_at(svc):

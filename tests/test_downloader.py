@@ -1481,10 +1481,12 @@ async def test_one_stream_records_its_download_downloading_while_it_runs(
 ) -> None:
     """The one stream writes its record downloading as it starts, as a
     download in chunks does: ``list`` and ``info`` read the status there, and
-    showed a running download as pending until it ended (#89)."""
+    showed a running download as pending until it ended (#89). The change
+    moves the record's ``updated_at`` to the time it starts (#176)."""
 
     payload = bytes(range(256)) * 800
     release = asyncio.Event()
+    started = int(time.time()) + 600
 
     async def handler(request: web.Request) -> web.StreamResponse:
         resp = web.StreamResponse(
@@ -1503,7 +1505,7 @@ async def test_one_stream_records_its_download_downloading_while_it_runs(
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     port = site._server.sockets[0].getsockname()[1]
-    database = DownloadDatabase(tmp_path / "downloads.db")
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=lambda: started)
     database.connect()
 
     try:
@@ -1512,6 +1514,7 @@ async def test_one_stream_records_its_download_downloading_while_it_runs(
         )
         database.add_download(download)
         assert download.status == DownloadStatus.PENDING
+        assert download.updated_at < started
         task = asyncio.create_task(
             DownloadManager(database=database).download(
                 download, DownloadConfig()
@@ -1526,6 +1529,8 @@ async def test_one_stream_records_its_download_downloading_while_it_runs(
         record = database.get_download(download.id)
         assert record is not None
         assert record.status == DownloadStatus.DOWNLOADING
+        assert record.updated_at == download.updated_at == started
+        assert record.created_at == download.created_at < started
 
         release.set()
         await asyncio.wait_for(task, timeout=10)

@@ -2,6 +2,8 @@
 
 import logging
 import sqlite3
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .models import Chunk, ChunkStatus, Download, DownloadStatus
@@ -23,8 +25,14 @@ class DownloadDatabase:
 
     SCHEMA_VERSION = 2
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self, db_path: Path, clock: Callable[[], float] | None = None
+    ) -> None:
+        """``clock``: the Unix time now, which a change of a download's status
+        writes as its ``updated_at`` (:meth:`update_download`); by default
+        ``time.time``."""
         self.db_path = Path(db_path)
+        self._clock = clock
         self.connection: sqlite3.Connection | None = None
         # The over-full rows already logged, as (id, downloaded, total): each
         # is logged once, not on every read that meets it.
@@ -57,6 +65,10 @@ class DownloadDatabase:
         if self.connection is None:
             raise RuntimeError("Database is not connected")
         return self.connection
+
+    def _now(self) -> int:
+        """The time now, in whole Unix seconds, as the records hold it."""
+        return int(self._clock() if self._clock is not None else time.time())
 
     def _migrate_schema(self) -> None:
         """Migrate database to current schema version."""
@@ -411,13 +423,34 @@ class DownloadDatabase:
         ]
 
     def update_download(self, download: Download) -> None:
-        """Update an existing download record and synchronize its chunks atomically."""
+        """Update an existing download record and synchronize its chunks atomically.
+
+        A save that changes the download's status writes the time now as its
+        ``updated_at``, whichever path saves it: the download's last change
+        (#176). Any other save writes the later of the record's time and
+        ``download``'s, so the time never goes back: a copy read before a
+        pause or a cancel holds the time before it. ``download`` takes the
+        time written.
+        """
         connection = self._get_connection()
 
         try:
             connection.execute("BEGIN TRANSACTION")
 
-            cursor = connection.execute(
+            saved = connection.execute(
+                "SELECT status, updated_at FROM downloads WHERE id = ?",
+                (download.id,),
+            ).fetchone()
+
+            if saved is None:
+                raise ValueError(f"Download ID {download.id} does not exist")
+
+            if saved["status"] != download.status.value:
+                updated_at = self._now()
+            else:
+                updated_at = max(saved["updated_at"], download.updated_at)
+
+            connection.execute(
                 """
                 UPDATE downloads
                 SET
@@ -449,7 +482,7 @@ class DownloadDatabase:
                     download.etag,
                     download.last_modified,
                     download.created_at,
-                    download.updated_at,
+                    updated_at,
                     download.actual_size,
                     download.verified_size,
                     download.sha256,
@@ -459,9 +492,6 @@ class DownloadDatabase:
                     download.id,
                 ),
             )
-
-            if cursor.rowcount == 0:
-                raise ValueError(f"Download ID {download.id} does not exist")
 
             # Delete existing chunks for this download
             connection.execute(
@@ -491,6 +521,8 @@ class DownloadDatabase:
         except Exception:
             connection.rollback()
             raise
+
+        download.updated_at = updated_at
 
     def delete_downloads(self, download_ids: list[int]) -> int:
         """Delete downloads and their chunk records; return the count removed."""
@@ -696,7 +728,7 @@ class DownloadDatabase:
                 SET status = ?, updated_at = ?
                 WHERE id IN ({})
                 """.format(",".join("?" * len(download_ids))),
-                [DownloadStatus.PAUSED.value, int(connection.execute("SELECT strftime('%s', 'now')").fetchone()[0])] + download_ids,
+                [DownloadStatus.PAUSED.value, self._now()] + download_ids,
             )
 
             # Update chunks in DOWNLOADING or VERIFYING state to PAUSED

@@ -722,6 +722,11 @@ is made.
   the 2 cells Rich counts, also in the input line, and the text after it is written at
   its own columns, so a family of four (👨‍👩‍👧‍👦), which tmux 3.4 draws in 4 cells, lines
   up too (#169).
+- The interactive app shows a download whose size is not known with a blank bar and
+  `?%`. A running one showed a full bar and 99.0%, also with no byte in yet: the 4th
+  of 4 slow downloads, waiting with 0 bytes, read `downloading ###################-
+  99.0%`. A file of 0 bytes now shows 100%, as `download`'s watch does, where a
+  running one showed 99.0% and a stopped one 0.0% (#169).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

@@ -1869,15 +1869,21 @@ class InteractiveDashboard:
         if name_width is None:
             name_width = _name_column([dl.filename])
         # The bar is drawn from the percentage as shown, so "100.0%" is a
-        # full bar.
-        pct = round(self._progress_pct(dl), 1)
-        filled, blank = self._progress_bar(pct)
+        # full bar. With no size known, it is blank and the percentage "?%".
+        pct = self._progress_pct(dl)
+        if pct is None:
+            filled, blank = self._progress_bar(0.0)
+            shown = f"{'?':>5}%"
+        else:
+            pct = round(pct, 1)
+            filled, blank = self._progress_bar(pct)
+            shown = f"{pct:5.1f}%"
         line = (
             f"  [bold]#{dl.id:<4}[/] "
             f"{_styled(_fit(dl.filename, name_width), 'white')} "
             f"{_styled(f'{dl.status:<11}', 'black')} "
             f"[green]{filled}[/][black]{blank}[/] "
-            f"[yellow]{pct:5.1f}%[/]"
+            f"[yellow]{shown}[/]"
         )
         # Only a running download has a speed: the service may still carry
         # the last one it measured for a download that has stopped, and no
@@ -1886,10 +1892,17 @@ class InteractiveDashboard:
             line += f" [cyan]{self._format_bytes(dl.speed_bytes_per_sec)}[/]/s"
         return line
 
-    def _progress_pct(self, dl: DownloadView) -> float:
-        if dl.total_bytes:
-            return min(100.0, 100.0 * dl.downloaded_bytes / dl.total_bytes)
-        return 0.0 if dl.status != DownloadStatus.DOWNLOADING else 99.0
+    def _progress_pct(self, dl: DownloadView) -> float | None:
+        """The share of the download's bytes that are in, as a percentage:
+        None while its size is not known, whatever its status. A running
+        download with no size had 99.0, a full bar, also with no byte in yet
+        (#169). All of a file of 0 bytes is in: 100.0, as ``download``'s
+        watch shows it (#90)."""
+        if dl.total_bytes is None:
+            return None
+        if not dl.total_bytes:
+            return 100.0
+        return min(100.0, 100.0 * dl.downloaded_bytes / dl.total_bytes)
 
     @staticmethod
     def _progress_bar(pct: float, width: int = PROGRESS_BAR_WIDTH) -> tuple[str, str]:

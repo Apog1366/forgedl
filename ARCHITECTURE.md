@@ -957,8 +957,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
   prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C), and its one
   renderer. Each row is a download's id, file name, status, a 20-cell bar, its
-  percentage and, while it is downloading, its speed. The file names take one
-  column, as wide as the longest name shown and at most 30 cells (`_name_column`); a
+  percentage and, while it is downloading, its speed. With no size known
+  (`total_bytes` is None), whatever its status, the bar is blank and the percentage
+  reads `?%` (`_progress_pct` gives None); a running one had 99.0%, a full bar, also
+  with no byte in (#169). A file of 0 bytes is all in, at 100%. The file names take
+  one column, as wide as the longest name shown and at most 30 cells (`_name_column`); a
   name is padded to it or cut with an ellipsis (a wide character counts two), so the
   columns after it line up in every row (#117) and short names leave room for the
   speed in an 80-column terminal (#121). The rows are made for the window's width

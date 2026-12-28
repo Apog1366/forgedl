@@ -52,10 +52,11 @@ forgedl
 
 - It starts the background service if it is not running, and connects to it.
 - It lists every download with its status, a 20-cell progress bar and its
-  percentage, and, while it is downloading, its speed. The list follows the service's
-  event stream: every download when it connects, then each change as it happens (a
-  running download's progress up to 10 times a second, see `progress_interval_ms`
-  under [Configuration](#configuration)). It redraws only when something changed.
+  percentage (`?%`, the bar blank, while its size is not known), and, while it is
+  downloading, its speed. The list follows the service's event stream: every
+  download when it connects, then each change as it happens (a running download's
+  progress up to 10 times a second, see `progress_interval_ms` under
+  [Configuration](#configuration)). It redraws only when something changed.
 - It takes typed commands at the prompt at the bottom. Each command's answer shows in
   the output area when it comes; typing and the list go on while a command waits for
   the service.

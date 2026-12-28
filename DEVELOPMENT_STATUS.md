@@ -196,8 +196,10 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 ### The interactive app
 
 - A live list of every download, with its bar and percentage, and its speed while it
-  downloads (#16), redrawn only when something changes. Its columns line up: the
-  file names take as many cells as the longest one shown, at most 30 (#117, #121).
+  downloads (#16), redrawn only when something changes. A download whose size is not
+  known shows a blank bar and `?%`, and a file of 0 bytes 100% (#169). Its columns
+  line up: the file names take as many cells as the longest one shown, at most 30
+  (#117, #121).
   While a download runs, the names leave room for its speed in the window's width,
   so in a window of 70 columns or more each row takes one line, its speed at its end,
   also when its name has an emoji with a skin tone (👍🏽), which took 2 more cells to

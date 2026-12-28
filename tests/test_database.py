@@ -100,7 +100,7 @@ def test_list_downloads(tmp_path: Path) -> None:
 
 
 def test_update_download(tmp_path: Path) -> None:
-    database = DownloadDatabase(tmp_path / "downloads.db")
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=lambda: 3000.5)
     database.connect()
 
     download = make_download()
@@ -108,7 +108,6 @@ def test_update_download(tmp_path: Path) -> None:
 
     download.downloaded_bytes = 1024
     download.status = DownloadStatus.COMPLETED
-    download.updated_at = 3000
 
     database.update_download(download)
 
@@ -118,6 +117,113 @@ def test_update_download(tmp_path: Path) -> None:
     assert retrieved.downloaded_bytes == 1024
     assert retrieved.status == DownloadStatus.COMPLETED
     assert retrieved.updated_at == 3000
+    assert download.updated_at == 3000
+
+    database.close()
+
+
+class Clock:
+    """A clock the test sets: the Unix time :attr:`now`."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_save_that_changes_the_status_moves_updated_at(tmp_path: Path) -> None:
+    """#176: each change of status a save writes moves ``updated_at`` to the
+    time of that save, whatever time the saved copy holds; ``created_at``
+    stays."""
+    clock = Clock(5000)
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=clock)
+    database.connect()
+    database.add_download(make_download())
+    times = []
+
+    for status in (
+        DownloadStatus.PAUSED,
+        DownloadStatus.DOWNLOADING,
+        DownloadStatus.COMPLETED,
+        DownloadStatus.VERIFIED,
+        DownloadStatus.FAILED,
+        DownloadStatus.PENDING,
+    ):
+        clock.now += 7
+        download = database.get_download(1)
+        download.status = status
+        download.updated_at = 1  # a stale copy's time is not written
+        database.update_download(download)
+        times.append(database.get_download(1).updated_at)
+
+    assert times == [5007, 5014, 5021, 5028, 5035, 5042]
+    assert database.get_download(1).created_at == 1000
+
+    database.close()
+
+
+def test_a_save_that_keeps_the_status_never_takes_updated_at_back(
+    tmp_path: Path,
+) -> None:
+    """A save with the status unchanged writes the later of the record's time
+    and the copy's: a copy read before a pause, saved paused after it, keeps
+    the pause's time; a later time the copy holds is written."""
+    clock = Clock(5000)
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=clock)
+    database.connect()
+    database.add_download(make_download())
+    stale = database.get_download(1)
+    paused = database.get_download(1)
+    paused.status = DownloadStatus.PAUSED
+    database.update_download(paused)
+
+    clock.now = 9000
+    stale.status = DownloadStatus.PAUSED
+    stale.downloaded_bytes = 1000
+    database.update_download(stale)
+    kept = database.get_download(1)
+
+    later = database.get_download(1)
+    later.updated_at = 6000
+    database.update_download(later)
+
+    assert (kept.updated_at, kept.downloaded_bytes) == (5000, 1000)
+    assert stale.updated_at == 5000
+    assert database.get_download(1).updated_at == 6000
+
+    database.close()
+
+
+def test_a_save_of_a_missing_download_is_refused(tmp_path: Path) -> None:
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+    download = make_download(7)
+    download.updated_at = 2000
+
+    with pytest.raises(ValueError, match="Download ID 7 does not exist"):
+        database.update_download(download)
+
+    assert download.updated_at == 2000
+    database.close()
+
+
+def test_list_shows_the_download_changed_last_first(tmp_path: Path) -> None:
+    """#176: ``list`` orders by ``updated_at``, which a change of status
+    moves: the download changed last is listed first."""
+    clock = Clock(5000)
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=clock)
+    database.connect()
+    for download_id in (1, 2, 3):
+        database.add_download(make_download(download_id))
+
+    for download_id, status in ((2, DownloadStatus.PAUSED), (1, DownloadStatus.FAILED)):
+        clock.now += 10
+        download = database.get_download(download_id)
+        download.status = status
+        database.update_download(download)
+
+    assert [d.id for d in database.list_downloads()] == [1, 2, 3]
 
     database.close()
 
@@ -742,6 +848,18 @@ def test_recovery_pauses_a_download_left_pending(tmp_path: Path) -> None:
     assert record.status == DownloadStatus.PAUSED
     assert record.chunks[0].status == ChunkStatus.PENDING
     assert database.recover_interrupted_downloads() == []
+    database.close()
+
+
+def test_recovery_moves_updated_at_to_the_time_it_pauses(tmp_path: Path) -> None:
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=Clock(8000))
+    database.connect()
+    database.add_download(make_download(1))
+
+    [recovered] = database.recover_interrupted_downloads()
+
+    assert recovered.updated_at == 8000
+    assert database.get_download(1).updated_at == 8000
     database.close()
 
 

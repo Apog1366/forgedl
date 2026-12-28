@@ -758,6 +758,11 @@ is made.
   tmux 3.4, `abc☝🏽defghi` typed, Ctrl+B 7 times and Z typed read `abc☝Zd fghi`
   until a resize, Ctrl+D between ☝ and its skin tone deleted the tone only, and
   Ctrl+B into 👨‍💻 then a letter typed split it (#171).
+- `info`'s Updated is the time of the download's last change of status: its start,
+  a pause, a resume, a cancel, a failure, a retry, its completion or a verify. A
+  download that ran for 40 seconds and completed showed Updated equal to Created,
+  since no change of status moved it, and `list`, which shows the download updated
+  last first, kept the order in which they were added (#176).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

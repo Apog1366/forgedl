@@ -168,6 +168,9 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - `download --watch` ends a failed download's bar with its whole reason, wrapped
   under its start when it is long, and every bar keeps its size and speed (#134).
 - `info` and `verify` show their times as the local date and time (#44).
+- `info`'s Updated is the time of the download's last change of status, as its
+  completion, a pause or a failure, and `list` shows the download changed last first
+  (#176).
 - `verify` of a file larger than its download reports a size mismatch and exits 1,
   and leaves the record readable; a record with more bytes than its total is read
   capped, with a warning, and blocks no other; `flush` reports a list it could not

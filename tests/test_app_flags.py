@@ -44,6 +44,7 @@ from rich.console import Console
 from rich.text import Span, Text
 
 from forgedl.interactive.app import (
+    _EMOJI_SECOND,
     _SECOND,
     CommandExecutor,
     InteractiveDashboard,
@@ -827,16 +828,15 @@ class TestASkinToneOnANarrowEmojiTyped:
 
         padded = _PadEmoji().apply_transformation(ti)
 
-        second = "class:toned-second"
         assert [(style.split(), text) for style, text, *_ in padded.fragments] == [
             ([], "a"),
             ([], POINTING[0]),
             ([], TONE),
-            ([second], " "),
+            ([_EMOJI_SECOND], " "),
             ([], "b"),
             (["bold"], VICTORY[0]),
             (["bold"], TONE),
-            (["bold", second], " "),
+            (["bold", _EMOJI_SECOND], " "),
         ]
         assert list(map(padded.source_to_display, range(7))) == [0, 1, 2, 4, 5, 6, 8]
         assert list(map(padded.display_to_source, range(9))) == [
@@ -908,6 +908,77 @@ class TestAnEmojiJoinedByAZwj:
         ]
         assert escapes[1] == f"\x1b[2G\x1b[{counted}X\x1b[2G"
         assert escapes[counted + 1] == f"\x1b[{counted + 2}G"
+
+
+HEART = "❤" + VS16  # ❤️: a heart, as an emoji
+# Rich 13 counts VS16 as no cell, so ❤️ as 1, as prompt_toolkit does.
+rich_counts_vs16 = pytest.mark.skipif(
+    cell_len(HEART) == 1, reason="Rich 13 counts VS16 as no cell"
+)
+
+
+class TestAnEmojiWithVs16:
+    """Line 3 of #167's QA digest: downloads named 👍🏽❤️love.bin,
+    🇯🇵❤️tokyo.bin and 🏋🏽‍♀️-lift.bin, which loses its ZWJ, in tmux 3.4 read
+    '👍🏽❤️ ove.bin', '🇯🇵❤️ okyo.bin' and '🏋🏽♀️ lift.bin': tmux 3.4 draws a
+    character of 1 cell with VS16 in 2, Rich 15 counts 2, prompt_toolkit
+    counted 1, and the cell after it, written at its counted column, went into
+    its second cell."""
+
+    @rich_counts_vs16
+    async def test_each_row_shows_its_name(self) -> None:
+        names = [
+            THUMB + HEART + "love.bin",
+            FLAG + HEART + "tokyo.bin",
+            LIFTER + FEMALE + "-lift.bin",
+        ]
+        played = _Played(_Tmux(80, 24))
+        async with played.running(names):
+            lines = await played.until(lambda drawn: "Downloads: 3" in drawn)
+
+        # 👍🏽, 🇯🇵, ❤️, ♀️ and 🏋🏽 take 2 cells each: the names 12, 13 and 13.
+        pads = [" ", "", ""]
+        rows = [
+            f"  #{i:<4} {name}{pad} completed   {'#' * 20} 100.0%"
+            for i, (name, pad) in enumerate(zip(names, pads, strict=True), 1)
+        ]
+        assert lines[3:7] == [*rows, "Downloads: 3"]
+        cells = played.terminal.cells[3:6]
+        assert [_column(line, " completed") for line in cells] == [8 + 13] * 3
+
+    @rich_counts_vs16
+    async def test_the_input_line_shows_it(self) -> None:
+        start = "download http://127.0.0.1:18996/f/"
+        url = start + FLAG + HEART + "x.bin"
+        played = _Played(_Tmux(80, 24))
+        async with played.running([]):
+            await played.until(lambda drawn: "Downloads: 0" in drawn)
+            played.pipe.send_text(url)
+            typed = await played.until(lambda drawn: drawn[-1].endswith("x.bin"))
+            typed_at = played.terminal.x
+
+        assert typed[-1] == url
+        assert _column(played.terminal.cells[23], "x.bin") == len(start) + 4
+        assert typed_at == len(start) + 9
+
+    def test_it_takes_the_cells_rich_counts(self) -> None:
+        """One character of the screen, also as the cell after a run of
+        flags, which takes the run's class."""
+        counted = cell_len(HEART)
+        line = _lines(Console(), Text(FLAG + HEART + "t"), 7)
+
+        cells, escapes = _laid(line[0], 7)
+
+        assert [(cell.char, cell.width) for cell in cells[: counted + 3]] == [
+            (FLAG, 2),
+            ("", 0),
+            (HEART, counted),
+            *[("", 0)] * (counted - 1),
+            ("t", 1),
+        ]
+        assert _tag(cells[2]) == _tag(cells[0])
+        assert escapes[2] == "\x1b[3G"
+        assert escapes[counted + 2] == f"\x1b[{counted + 3}G"
 
 
 def _laid(fragments, width: int) -> tuple[list[Char], dict[int, str]]:

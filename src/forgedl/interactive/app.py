@@ -169,8 +169,8 @@ def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTupl
     screen. Each flag's second regional indicator is marked first
     (:func:`_marked`), so a line a word was folded in a flag of shows its run
     of flags as the text pairs it. An emoji of 1 cell with a skin tone, as
-    ☝🏽, takes 2 cells, as tmux 3.4 draws it (:func:`_widened`,
-    :func:`_padded`)."""
+    ☝🏽, or with VS16, as ❤️, takes 2 cells, as tmux 3.4 draws it
+    (:func:`_widened`, :func:`_padded`)."""
     content = _marked(_widened_text(content))
     lines = list(split_lines(_text_to_fragments(console, content, width)))
     # Rich ends the text with a newline, after which no text is shown.
@@ -269,6 +269,12 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # named 🏋🏽‍♀️-mine.bin had its columns 1 right of the others, and ♀️ written
 # apart went into the second cell of 🏋🏽.
 #
+# A character of 1 cell with VS16 after it, as ❤️ or ♀️, is 2 cells to Rich 15
+# and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin tone, the
+# cell after it, written at its counted column, went into its second cell:
+# a download named 👍🏽❤️love.bin read 👍🏽❤️ ove.bin. So it takes a cell after it
+# too (_pads), as ☝🏽 does. Rich 13 counts VS16 as no cell: there ❤️ takes 1.
+#
 # A run of regional indicators pairs into flags from its start in the text,
 # and a line's edge may cut it between a flag's two: where a word too long
 # for a line is folded, or where the input line's sideways scroll hides the
@@ -305,12 +311,15 @@ _ZWJ = "\N{ZERO WIDTH JOINER}"
 _BASE = "[" + "".join(sorted(_NARROW_BASES)) + "]"
 _TONE = "[" + "".join(sorted(_SKIN_TONES)) + "]"
 # One of them right before a skin tone that no ZWJ joins more to; one with
-# VS16 between, as widened; one with its skin tone, widened or not.
+# VS16 between, as widened.
 _TONED_BASE = re.compile(f"{_BASE}(?={_TONE}(?!{_ZWJ}))")
 _WIDENED = re.compile(f"({_BASE}){_VS16}({_TONE})")
-_TONED = re.compile(f"{_BASE}{_VS16}?{_TONE}(?!{_ZWJ})")
-# The class of the cell after one widened, which is its second cell.
-_TONED_SECOND = "class:toned-second"
+# An emoji with what goes with it: each VS16 and skin tone after it, and each
+# character a ZWJ joins to it, with theirs.
+_EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_ZWJ}.)*", re.S)
+# The class of the cell after an emoji that takes a cell more than
+# prompt_toolkit counts (_pads), which is its second cell.
+_EMOJI_SECOND = "class:emoji-second"
 
 
 @cache
@@ -354,18 +363,23 @@ def _widened_text(content: Text) -> Text:
 def _pads(text: str) -> list[tuple[int, int]]:
     """Where each emoji in ``text`` is that Rich counts, widened as
     :func:`_widened` widens it, as a cell more than prompt_toolkit: ☝🏽 is 2
-    cells to Rich 15, 1 to prompt_toolkit. The text may be widened already."""
+    cells to Rich 15, 1 to prompt_toolkit, and so is ❤️, a character of 1
+    cell with VS16. An emoji a ZWJ joins others to, as 🏋🏽‍♀️, is counted
+    whole: 2 cells to both. The text may be widened already."""
+    if _VS16 not in text and not _TONED_BASE.search(text):
+        return []
     return [
         found.span()
-        for found in _TONED.finditer(text)
-        if cell_len(_widened(found[0])) == sum(map(_cells, found[0])) + 1
+        for found in _EMOJI.finditer(text)
+        if len(found[0]) > 1
+        and cell_len(_widened(found[0])) == sum(map(_cells, found[0])) + 1
     ]
 
 
 def _padded(line: StyleAndTextTuples) -> StyleAndTextTuples:
     """``line`` with a cell after each emoji that Rich counts as a cell more
     than prompt_toolkit (:func:`_pads`): its second cell, of the class
-    :data:`_TONED_SECOND`, which the screen joins to it
+    :data:`_EMOJI_SECOND`, which the screen joins to it
     (:func:`_join_seconds`). A VS16 :func:`_widened` put in is dropped, so a
     terminal is sent ☝🏽 as Unicode writes it."""
     places = [_pads(text) for _, text, *_ in line]
@@ -378,7 +392,7 @@ def _padded(line: StyleAndTextTuples) -> StyleAndTextTuples:
             emoji = _WIDENED.sub(r"\1\2", text[begin:end])
             padded += [
                 (style, text[start:begin] + emoji),
-                (f"{style} {_TONED_SECOND}", " "),
+                (f"{style} {_EMOJI_SECOND}", " "),
             ]
             start = end
         padded.append((style, text[start:]))
@@ -468,8 +482,8 @@ class _PadEmoji(Processor):
     """Puts a cell after each emoji in the input line's text that Rich counts
     as a cell more than prompt_toolkit (:func:`_pads`), in its style, as
     :func:`_padded` does in the output area: its second cell, which the screen
-    joins to it (:func:`_join_seconds`), so ☝🏽 takes the 2 cells tmux 3.4
-    draws it in. The cursor after the emoji is after that cell."""
+    joins to it (:func:`_join_seconds`), so ☝🏽 and ❤️ take the 2 cells tmux
+    3.4 draws them in. The cursor after the emoji is after that cell."""
 
     def apply_transformation(self, ti: TransformationInput) -> Transformation:
         fragments = explode_text_fragments(ti.fragments)
@@ -481,7 +495,7 @@ class _PadEmoji(Processor):
         for i, (style, char, *rest) in enumerate(fragments, 1):
             padded.append((style, char, *rest))
             if i in ends:
-                padded.append((f"{style} {_TONED_SECOND}", " "))
+                padded.append((f"{style} {_EMOJI_SECOND}", " "))
         # Where each cell put in is on the line shown.
         seconds = [end + n for n, end in enumerate(ends)]
         return Transformation(
@@ -519,8 +533,8 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
     of the screen in the cells counted, as prompt_toolkit puts a wide
     character:
 
-    * A cell of the class :data:`_TONED_SECOND` is the second cell of the
-      emoji with a skin tone before it (:func:`_padded`): it takes 2.
+    * A cell of the class :data:`_EMOJI_SECOND` is the second cell of the
+      emoji of 1 cell before it, as ☝🏽 or ❤️ (:func:`_padded`): it takes 2.
     * A cell that ends with a ZWJ, which prompt_toolkit merged into it, takes
       in the character after it, as the ZWJ joins them: 🏋🏽‍♀️ takes the cells
       of 🏋🏽 and ♀️.
@@ -528,11 +542,11 @@ def _join_seconds(row: dict[int, Char], left: int, right: int) -> None:
     seconds = [
         x
         for x, char in row.items()
-        if left < x < right and _TONED_SECOND in char.style.split()
+        if left < x < right and _EMOJI_SECOND in char.style.split()
     ]
     for x in seconds:
         emoji = row[x - 1]
-        if _toned(emoji) and emoji.width == 1:
+        if emoji.char.strip() and emoji.width == 1:
             wide = Char(emoji.char, emoji.style)
             wide.width = 2
             row[x - 1], row[x] = wide, Char("", emoji.style)
@@ -679,6 +693,8 @@ def _write_backwards(
         if char.char == " " and _plain(char.style):
             style += " fg:default"
         row[after] = Char(char.char, style)
+        # As many cells as it took: ❤️ joined to its second cell takes 2.
+        row[after].width = char.width
 
 
 def _plain(style: str) -> bool:

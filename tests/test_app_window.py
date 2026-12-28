@@ -33,7 +33,7 @@ from prompt_toolkit.layout.screen import Char
 from rich.console import Console
 from rich.text import Text
 
-from forgedl.interactive.app import _lines, _text_to_fragments
+from forgedl.interactive.app import _EMOJI_SECOND, _lines, _text_to_fragments
 
 from .test_app_screen import (
     TYPED,
@@ -165,7 +165,15 @@ class TestTheLinesAsTheWindowCountsThem:
 
         assert all(_cells(fragment_list_to_text(line)) <= width for line in lines)
         laid = fragment_list_to_text(_text_to_fragments(console, content, width))
-        assert "".join(map(fragment_list_to_text, lines)) == laid.replace("\n", "")
+        # Less the cell put after an emoji that takes one more than
+        # prompt_toolkit counts, as ☀️ (#167): it is no text.
+        shown = [
+            text
+            for line in lines
+            for style, text, *_ in line
+            if _EMOJI_SECOND not in style.split()
+        ]
+        assert "".join(shown) == laid.replace("\n", "")
 
     def test_a_line_is_split_where_the_window_wraps_it(self) -> None:
         """30 woman technologists: 60 cells to Rich 15, which leaves them on

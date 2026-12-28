@@ -1057,7 +1057,7 @@ loop, prompt_toolkit's, and starts no thread beside it:
   through a variation selector 16 between them (`_widened`), which Rich 15 counts as a
   cell more: `_lines` widens each text it lays out (`_widened_text`, which keeps its
   styles), and `_name_column` and `_fit` the names they measure and cut, so the rows
-  line up. To prompt_toolkit, through a cell after it of the class `toned-second`
+  line up. To prompt_toolkit, through a cell after it of the class `emoji-second`
   (`_padded`), which `_anchor_flags` joins to it as its second cell
   (`_join_seconds`); the selector is dropped, so a terminal is sent the emoji as
   Unicode writes it. Rich 13 counts a skin tone as 2 cells of its own and the selector
@@ -1074,6 +1074,17 @@ loop, prompt_toolkit's, and starts no thread beside it:
   character after it: the emoji is one character of the screen in the cells counted,
   written whole, so ♀️ does not go into the second cell of 🏋🏽. Rich 13 counts
   🏋🏽‍♀️ as 4 cells; tmux 3.4 leaves the last 2 blank.
+  A character of 1 cell with a variation selector 16 after it, as ❤️ or ♀️, is 2
+  cells to Rich 15 and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin
+  tone, the cell after it, written at its counted column, went into its second cell:
+  in tmux 3.4, downloads named `👍🏽❤️love.bin`, `🇯🇵❤️tokyo.bin` and
+  `🏋🏽♀️-lift.bin` read `👍🏽❤️ ove.bin`, `🇯🇵❤️ okyo.bin` and `🏋🏽♀️ lift.bin`
+  (#167). It takes a cell after it too: `_pads` finds each emoji, with the selectors,
+  skin tones and characters a ZWJ joins to it, that Rich counts, as `_widened` widens
+  it, as a cell more than prompt_toolkit, and `_padded` puts the cell after it. The
+  cell after a run of flags keeps the cells it takes when the run's class is put on
+  it. Rich 13 counts the selector as no cell, so ❤️ takes 1 cell there, which tmux
+  3.4 draws over the cell after it.
 - The output area, all of the window but the input line, shows what its height holds
   (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
   rows, the count line and the answers), `_ScreenControl` lays each out at the
@@ -1100,9 +1111,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   `🇵🇫🇷🇩 abc...` in tmux 3.4. An emoji of 1 cell with a skin tone, as ☝🏽, takes 2
   cells there too (#167): `download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin` typed at
   80x24 read `.../f/ -in x.bin`, each erased by the cell after it. A processor
-  (`_PadEmoji`) puts the cell of the class `toned-second` after each emoji `_pads`
+  (`_PadEmoji`) puts the cell of the class `emoji-second` after each emoji `_pads`
   finds, which `_padded` pads in the output area too, and maps the cursor after the
-  emoji past that cell; the scroll counts it.
+  emoji past that cell; the scroll counts it. ❤️ takes its 2 cells there the same
+  way (#167).
 - The service is started, when it is not running, before the loop starts (starting it
   waits for its socket). Then the producer connects (waiting up to 2 s for the
   snapshot) and the prompt_toolkit app runs. On exit, also while it reconnects or a

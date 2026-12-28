@@ -707,6 +707,13 @@ is made.
   only: in the input line the cell after it, written at its counted column, erased it,
   and `download http://127.0.0.1:PORT/f/☝🏽-in✌🏽x.bin` typed at 80x24 in tmux 3.4
   read `.../f/ -in x.bin` (#167).
+- The interactive app shows the character after an emoji with a variation selector 16
+  (❤️ ♀️ ♂️) in a line with a flag or a skin tone. tmux 3.4 draws such an emoji in 2
+  cells, Rich 15 counts 2 and prompt_toolkit counted 1, so the cell after it, written
+  at its counted column, went into its second cell: downloads named `👍🏽❤️love.bin`,
+  `🇯🇵❤️tokyo.bin` and `🏋🏽♀️-lift.bin` read `👍🏽❤️ ove.bin`, `🇯🇵❤️ okyo.bin`
+  and `🏋🏽♀️ lift.bin`. Such an emoji now takes 2 cells, also in the input line; with
+  Rich 13, which counts it as 1 cell, it still takes 1 (#167).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

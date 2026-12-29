@@ -939,9 +939,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   with a backoff that doubles from 0.25 s up to 5 s, rebuilding the list from the new
   snapshot.
 - Each command that needs the service (`app.py`, `CommandExecutor`) is a task of its
-  own (`ServiceProducer.spawn`), sent on the subscribed connection. Enter returns at
-  once and the answer shows in the output area when it comes, so a slow or hung
-  request blocks neither typing nor redrawing, and commands run side by side. `help`,
+  own (`ServiceProducer.spawn`), sent on the subscribed connection. Enter, and a key
+  that acts on the selected download, return at once and the answer shows in the
+  output area when it comes, so a slow or hung request blocks neither the keys nor
+  redrawing, and commands run side by side. `help`,
   `clear` and `exit` need no service and answer at once.
 - The app's state (`AppState`, `app_state.py`) is changed only on the loop, by the
   stream task; its publish and subscribe drive the redraw.
@@ -955,19 +956,50 @@ loop, prompt_toolkit's, and starts no thread beside it:
   (`ftp://`), typed alone or given to `download`, and one with no scheme
   (`example.com/file.bin`) given to `download` go to the service, which refuses all
   but HTTP and HTTPS and says so (#141).
-  Up and Down put a command from the history in the prompt with
+  Up and Down in the command line put a command from the history in it with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
-  prompt_toolkit `Application`, its keys (Tab, Up, Down, Ctrl+L, Ctrl+C; Left, Right,
+  prompt_toolkit `Application`, its keys (below), its key bar and its one renderer.
+  It is driven from the keyboard as htop is (#174). What has the keyboard is
+  `_keys`: the list (`_LIST`, when the app opens), the command line (`_COMMAND`, open
+  only then), the Output area (`_OUTPUT`) or `c`'s question (`_CONFIRM`). Its key
+  bindings are one `KeyBindings`, each filtered by it. While the command line is
+  closed, the key bar's window (`_KeyBar`) has the focus, so prompt_toolkit's own
+  keys edit no buffer, and the command line's window is in a `ConditionalContainer`
+  that shows it only while it is open. The list's keys: Up/Down (k/j) move the
+  selected row, PageUp/PageDown move it and the list's window by a page (the rows the
+  last draw showed, `_Drawn`), Home/End go to the ends; Space, `t`, `v` and `i` run
+  `pause` (`resume` for a paused download), `retry`, `verify` and `info` on the
+  selected download through the executor, as if typed with its number (`_act`); `c`
+  asks y/n on the key bar and `y` runs `cancel`, any other key does not; `a` opens
+  the command line with `download ` typed, `:` empty, and a paste (prompt_toolkit's
+  bracketed paste) with what `_pasted` makes of it: its lines joined by spaces, after
+  `download ` unless it starts with a command or is the path of a file of URLs;
+  Tab gives the keyboard to the Output area; `?` shows every key (`_KEY_SECTIONS`,
+  which `help` shows after the commands); `q` leaves. In the command line, Enter runs
+  the command and gives the keyboard back to the list, Esc goes back without running
+  it, and a paste is one line. Its Esc is not eager, so Esc and a key after it are
+  still a count or a Meta key; the app's `ttimeoutlen` and `timeoutlen` are 0.05 s
+  and 0.5 s (prompt_toolkit's are 0.5 s and 1 s), so a lone Esc acts in about half a
+  second. The Output area's keys scroll it (`_output_back`, lines back from its
+  newest; a new answer goes back to the newest), and Tab or Esc gives the keyboard
+  back to the list. Ctrl+L and Ctrl+C work anywhere. The selected download is kept
+  by its id, so a download added or gone takes no selection from it, and by its
+  place, for when it is gone; the newest is selected when the app opens. The key
+  bar (`_key_bar`) names each key and what it does, in bold, two spaces between
+  them; in a window too narrow for all of the list's keys (under 113 columns), those
+  of the lowest rank go first: Tab, `v`, `:`, `a` and on, `?` and `q` last. The
+  command line's keys are Tab, Up, Down, Esc and Enter; Left, Right,
   Backspace and Delete, which take an emoji with its skin tone, what a ZWJ joins to it
   or its keycap mark as one character, `_left_of` and `_right_of`, by `_characters`,
   which takes a letter's signs of no cell with it too (#171): one
   code point at a time, Left stepped into ☝🏽, and a letter typed there left a skin
   tone that tmux 3.4 draws in 2 cells of its own after it, #169; and their Emacs
   keys Ctrl+B, Ctrl+F and Ctrl+D, bound to the same, as prompt_toolkit's own stepped
-  one code point and brought that back, #171), and its one renderer. Each row is a
+  one code point and brought that back, #171). Each row is a
   download's id, file name, status, a 20-cell bar, its percentage and, while it is
-  downloading, its speed. With no size known
+  downloading, its speed; the selected row is drawn in reverse video without its
+  colours, as the command line is, to the window's edge (`_to_edge`). With no size known
   (`total_bytes` is None), whatever its status, the bar is blank and the percentage
   reads `?%` (`_progress_pct` gives None); a running one had 99.0%, a full bar, also
   with no byte in (#169). A file of 0 bytes is all in, at 100%. The file names take
@@ -982,8 +1014,8 @@ loop, prompt_toolkit's, and starts no thread beside it:
   (`FILENAME_MIN_WIDTH`): under 70 columns it leaves room for the row but the speed,
   which goes on the next line, and under 58, where no row fits on a line, it is not
   cut for the window. Before, at 80 columns a name over 21 cells put each running
-  row's speed alone on the next line (#157). Below the rows, the last 10
-  answers of the commands, which `clear` and Ctrl+L empty (#66). The `forgedl`
+  row's speed alone on the next line (#157). Below the rows, the Output area: the
+  last 60 answers of the commands, which `clear` and Ctrl+L empty (#66). The `forgedl`
   logger's warnings show there too while the app runs. Each answer's markup is parsed
   when it comes, with its style as the base of its text, so no closing tag follows its
   last value (#58). Rich lays the screen's text out at the width prompt_toolkit gives
@@ -1150,17 +1182,35 @@ loop, prompt_toolkit's, and starts no thread beside it:
   the cell after it came before the mark, which prompt_toolkit merged into that cell,
   and `_join_seconds` emptied it. A terminal was never sent the mark, and showed a
   bare digit in 2 cells (#169). The mark now goes with its emoji, as a skin tone does.
-- The output area, all of the window but the input line, shows what its height holds
-  (#150). `_screen` gives its parts (`_Screen`: the title, the service line, the
-  rows, the count line and the answers), `_ScreenControl` lays each out at the
-  window's width, and `_shown` takes the first of `_giving_way`'s that fits. There
-  the parts give way in one order, each step once the one before is spent: the
-  oldest rows, a dim line that says how many are not shown in their place, down to
-  the newest row; the older answers, then the start of the newest, whose end stays;
-  the blank lines and the Output heading; the title and the service line; the
-  hidden-rows line, the newest row and the count line; last, the newest answer's last
-  line. The input line never gives way, and a resize redraws by the same order. Of
-  the rows and the answers, only those that can show in the window are laid out.
+- The output area, all of the window but the input line and the key bar, shows what
+  its height holds (#150). `_screen` gives its parts (`_Screen`: the title, the
+  service line, the rows, the count line and the answers, with the selected row,
+  the list's window and the Output area's scroll), `_ScreenControl` lays each out at
+  the window's width, and `_shown` takes the first of `_giving_way`'s that fits.
+  There the parts give way in one order, each step once the one before is spent: the
+  rows farthest from the selected one, a dim line that says how many are not shown in
+  their place, down to 5 rows (`_KEPT`); the older answers, then the start of the
+  newest, down to 5 lines; the rows, down to the selected row; the answers, down to
+  the newest answer's last line; the blank lines and the Output heading; the title
+  and the service line; the hidden-rows line, the selected row and the count line;
+  last, the newest answer's last line. The rows and the answers each keep 5 lines
+  while the other gives way (#174): before, the rows gave way down to one before any
+  answer did, so a long answer, as `help`'s, left one row to move in, and now the
+  Output area scrolls back to an answer's start. The input line and the key bar never
+  give way, and a resize redraws by the same order. Of the rows and the answers, only
+  those that can show in the window are laid out.
+- The rows shown are a window of the list (#174, `_list_window`): from its top
+  (`_list_top`), or its last rows while that is None, moved as little as holds the
+  selected row, so a row moved down a window moves down it and the window scrolls
+  once the row reaches its edge, as in htop. Each window holds the next smaller one,
+  so the rows give way in one order (`_giving_order`), the selected row's last; with
+  the last rows shown, as when the app opens, the oldest give way first, as before.
+  The window the last draw showed is kept (`_on_drawn`), from the window's own
+  draw, not its preferred height's: one that shows the last row keeps showing the
+  last rows, so a new download shows. The hidden-rows line says how many earlier
+  rows are not shown, later ones (`N later downloads not shown`, under the rows) or
+  both. The answers shown end as many lines back as the Output area is scrolled,
+  within its lines; the scroll the draw kept is the one the next key starts from.
 - The input line (`_InputLine`) scrolls sideways, so the cursor shows, by no more
   than its text and the cell after it (the cursor's, at its end) need past the
   window's width: a window wide enough shows the text from its start. prompt_toolkit

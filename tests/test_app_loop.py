@@ -173,11 +173,12 @@ async def test_a_slow_or_hung_request_blocks_neither_input_nor_redraw(
         await _until(lambda: app.state.snapshot.download_count == 1)
         assert app.state.snapshot.connection.service_connected
 
-        app.pipe.send_text("list\r")
+        # : opens the command line, and Enter closes it (#174).
+        app.pipe.send_text(":list\r")
         await _until(lambda: "LIST_DOWNLOADS" in service.methods())
         asked = loop.time()
 
-        app.pipe.send_text("info 1")  # input
+        app.pipe.send_text(":info 1")  # input
         await _until(lambda: app.dashboard.command.text == "info 1")
 
         await service.push(  # redraw
@@ -202,7 +203,7 @@ async def test_a_slow_or_hung_request_blocks_neither_input_nor_redraw(
             assert info < listed  # the late answer shows when it comes
         else:
             assert len(app.producer.pending_tasks()) == 2  # the stream, the list
-        app.pipe.send_text("exit\r")
+        app.pipe.send_text(":exit\r")
         assert await asyncio.wait_for(app.task, 5.0) == 0
 
     assert not _feedback(app, "Executor error")
@@ -218,14 +219,15 @@ async def test_up_recalls_the_last_command_with_the_cursor_at_its_end(
     service,
 ) -> None:
     """'info 1', Enter, Up, 'X' gives 'info 1X': Up leaves the cursor after the
-    command it recalls, not at its start (#117)."""
+    command it recalls, not at its start (#117). The command line opens with
+    : each time (#174)."""
     async with running_app(service) as app:
         command = app.dashboard.command
-        app.pipe.send_text("info 1\r")
+        app.pipe.send_text(":info 1\r")
         await _until(lambda: _feedback(app, "Download #1"))
         assert command.text == ""
 
-        app.pipe.send_text("\x1b[A")  # Up
+        app.pipe.send_text(":\x1b[A")  # Up
         await _until(lambda: command.text == "info 1")
         app.pipe.send_text("X")
         await _until(lambda: command.text != "info 1")
@@ -255,7 +257,7 @@ async def test_exit_while_reconnecting_leaves_no_task_and_no_thread(
             if how == "gone":
                 # An attempt failed: the next waits longer.
                 await _until(lambda: app.producer._delay > RECONNECT_FIRST)
-                app.pipe.send_text("exit\r")
+                app.pipe.send_text(":exit\r")
             else:
                 await hung.start()
                 await _until(lambda: SUBSCRIBE in hung.methods())
@@ -278,9 +280,9 @@ async def test_exit_with_commands_running_cancels_them(service) -> None:
     service.delays["GET_DOWNLOAD"] = None
     async with running_app(service) as app:
         await _until(lambda: app.state.snapshot.download_count == 1)
-        app.pipe.send_text("list\rinfo 1\rlist\r")
+        app.pipe.send_text(":list\r:info 1\r:list\r")
         await _until(lambda: len(app.producer.pending_tasks()) == 4)
-        app.pipe.send_text("exit\r")
+        app.pipe.send_text(":exit\r")
         assert await asyncio.wait_for(app.task, 5.0) == 0
     assert app.producer.pending_tasks() == []
     assert _others(service) == set()

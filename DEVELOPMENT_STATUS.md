@@ -214,14 +214,27 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   in 4 cells, lines up too, its last emoji under the text after it (#169). An emoji
   with a variation selector 16 (❤️) takes its 2 cells, and the text after it shows
   (#167); a keycap (1️⃣) takes its 2 cells with its mark (#169).
+- Driven from the keyboard as htop is (#174): the list has the keyboard when the app
+  opens, Up/Down (k/j), PageUp/PageDown and Home/End move a selected row drawn in
+  reverse video to the window's edge, and the list scrolls to keep it in view. On the
+  selected download, Space pauses or resumes it, `c` cancels it after y/n, `t`
+  retries it, `v` verifies it and `i` shows its details, with no number typed. `a`
+  opens the command line with `download ` typed, `:` opens it empty and a pasted URL
+  opens it with `download ` and the URL; Enter runs the command and Esc goes back to
+  the list, and the command line is on the screen only while it is open. Tab moves to
+  the Output area, which scrolls back through the last 60 answers. A key bar on the
+  bottom line names the keys of what has the keyboard, `?` lists every key, and `q`
+  leaves the app while the service goes on downloading. No colour is new.
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
   Where it goes on between a flag's two regional indicators, the flags after them
   show whole, also in tmux 3.4 (#157).
 - In a window too short for its list and answers, the end of the newest answer, the
-  newest downloads and the count stay on the screen, and a line says how many earlier
-  downloads are not shown (#150), also when a name has flags (🇯🇵), which took more
-  cells to prompt_toolkit than to Rich (#154).
+  selected row and the count stay on the screen, and a line says how many earlier or
+  later downloads are not shown (#150), also when a name has flags (🇯🇵), which took
+  more cells to prompt_toolkit than to Rich (#154). The list keeps 5 rows and the
+  Output area 5 lines while the other gives way, so a long answer leaves the list to
+  move in (#174).
 - A row whose name has flags shows its own name, flags, bar and percentage after other
   rows move, also in a terminal that draws flags in other cells than counted or joins
   a flag written beside another, as tmux 3.4 does (#157). A row whose name has an
@@ -264,7 +277,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
 - Its `list` gives a total it does not know as `Unknown` (#58).
 - Its `clear` empties the output area, as Ctrl+L does (#66).
 - Its `exit`, `quit` and `q`, in any case, leave it (#80).
-- Up and Down recall a command with the cursor at its end (#117).
+- Up and Down in the command line recall a command with the cursor at its end
+  (#117).
 - Its `help` names every command and key, and `help COMMAND` shows only that
   command's (#80). It says its `flush` counts the records a flush would delete and
   deletes none, as it does, and that count is the CLI's: the completed, verified,

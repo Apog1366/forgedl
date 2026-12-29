@@ -163,13 +163,16 @@ class PTYSession:
         """Type a line and press Enter."""
         self.write(text + "\r")
 
+    def send_command(self, text: str) -> None:
+        """Open the command line with :, type a command and press Enter: the
+        list has the keyboard again after it (#174)."""
+        self.send_line(":" + text)
+
     def send_bracketed_paste(self, content: str) -> None:
-        """Send ``content`` as input (bracketed-paste escape sequences are
-        stripped so the text is inserted as regular keystrokes)."""
-        import re as _re
-        clean = _re.sub(r'\x1b\[200~', '', content)
-        clean = _re.sub(r'\x1b\[201~', '', clean)
-        self.write(clean)
+        """Paste ``content`` as a terminal does in bracketed paste mode,
+        between ESC [ 200 ~ and ESC [ 201 ~: at the list, it opens the command
+        line with it (#174)."""
+        self.write("\x1b[200~" + content + "\x1b[201~")
 
     def send_ctrl_c(self) -> None:
         self.write("\x03")
@@ -217,6 +220,20 @@ class PTYSession:
                 return accumulated
         raise AssertionError(
             f"Timed out waiting for {needle!r} to be drawn.\n"
+            f"Output so far:\n{accumulated}"
+        )
+
+    def wait_for_drawn_all(self, *needles: str, timeout: float = 5.0) -> str:
+        """Block until each of ``needles`` is drawn, in any order, as
+        :meth:`wait_for_drawn` finds one."""
+        deadline = time.monotonic() + timeout
+        accumulated = ""
+        while time.monotonic() < deadline:
+            accumulated += self._read(timeout=0.1)
+            if all(_drawn_contains(accumulated, needle) for needle in needles):
+                return accumulated
+        raise AssertionError(
+            f"Timed out waiting for {needles!r} to be drawn.\n"
             f"Output so far:\n{accumulated}"
         )
 
@@ -534,7 +551,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env, app_folder)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line(" ".join(["download", url, *given]))
+            session.send_command(" ".join(["download", url, *given]))
             session.wait_for_drawn("Added 1 download(s).", timeout=8.0)
             downloads = _ended(started_service, 1)
         finally:
@@ -547,13 +564,14 @@ class TestInteractivePTY:
     def test_bare_url_input_starts_download(
         self, started_service, runtime_env, service_folder, app_folder, files
     ):
-        """Typing a bare URL and pressing Enter downloads it under the URL's
-        file name (#53), in the folder the app runs in (#37)."""
+        """Typing a bare URL in the command line and pressing Enter downloads
+        it under the URL's file name (#53), in the folder the app runs in
+        (#37)."""
         url = files.url("/files/one.bin")
         session = self._start_session(runtime_env, app_folder)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.write(url + "\n")
+            session.write(":" + url + "\n")
             session.wait_for_drawn("Added 1 download(s).", timeout=8.0)
             downloads = _ended(started_service, 1)
         finally:
@@ -567,14 +585,17 @@ class TestInteractivePTY:
     def test_bare_url_paste_starts_download(
         self, started_service, runtime_env, service_folder, app_folder, files
     ):
-        """Pasting a bare URL as bracketed paste downloads it under the URL's
-        file name (#53), in the folder the app runs in (#37)."""
+        """Pasting a bare URL as bracketed paste, its line's end with it, opens
+        the command line with download and the URL, and Enter downloads it
+        under the URL's file name (#53), in the folder the app runs in (#37).
+        The paste runs nothing by itself (#174)."""
         url = files.url("/files/two.bin")
         session = self._start_session(runtime_env, app_folder)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            # Bracketed paste: ESC [ 200 ~ ... ESC [ 201 ~
             session.send_bracketed_paste(url + "\n")
+            session.wait_for_drawn("download " + url, timeout=8.0)
+            session.write("\r")
             session.wait_for_drawn("Added 1 download(s).", timeout=8.0)
             downloads = _ended(started_service, 1)
         finally:
@@ -590,14 +611,48 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_bracketed_paste(f"{nowhere}/file.zip\r")
+            session.send_bracketed_paste(f"{nowhere}/file.zip")
+            session.write("\r")
             session.wait_for("Added", timeout=8.0)
-            session.send_line("list")
+            session.send_command("list")
             output = session.wait_for("Downloads:", timeout=8.0)
             assert "Downloads:" in output
         finally:
             session.send_ctrl_c()
             session.close()
+
+    def test_the_keys_in_a_terminal(self, started_service, runtime_env, app_folder):
+        """#174, in a real terminal: a pasted URL opens the command line with
+        download and the URL, and Enter adds it; its row is selected, Space
+        pauses it and Space again resumes it; q leaves the app at once, and
+        the service goes on downloading it to its end."""
+        slow = FileServer({"/files/slow.bin": ONE * 4}, rate=4096).start()
+        url = slow.url("/files/slow.bin")
+        session = self._start_session(runtime_env, app_folder)
+        try:
+            session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
+            session.send_bracketed_paste(url)
+            session.wait_for_drawn("download " + url, timeout=8.0)
+            session.write("\r")
+            session.wait_for_drawn("downloading", timeout=8.0)
+            session.write(" ")
+            # The answer, and the row once the stream brings the change.
+            session.wait_for_drawn_all("Pause download #1", "paused", timeout=8.0)
+            session.write(" ")
+            session.wait_for_drawn("Resume download #1", timeout=8.0)
+            session.write("q")
+            try:
+                session.proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pytest.fail("the dashboard did not exit within 5 s of q")
+            assert started_service.is_service_running()
+            downloads = _ended(started_service, 1)
+        finally:
+            session.close()
+            slow.stop()
+        saved = app_folder / "slow.bin"
+        assert _saved(downloads) == {url: (str(saved), "completed", None)}
+        assert saved.read_bytes() == ONE * 4
 
     @pytest.mark.parametrize("typed", ["exit", "q", "Quit"])
     def test_exit_command_terminates(self, started_service, runtime_env, typed):
@@ -605,7 +660,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line(typed)
+            session.send_command(typed)
             # Shutting down cancels the app's tasks and closes its connection; a
             # fixed one-second sleep made the test flaky when it also stopped a
             # producer thread. Wait for the process instead, with a bound.
@@ -617,24 +672,27 @@ class TestInteractivePTY:
             session.close()
 
     def test_large_paste_not_lost(self, started_service, runtime_env, nowhere):
-        """A large paste of many URLs is accepted without data loss."""
+        """A large paste of many URLs, one a line, is accepted without data
+        loss: Enter adds a download of each (#174)."""
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
             urls = "\n".join(f"{nowhere}/file{i}.zip" for i in range(20))
             session.send_bracketed_paste(urls + "\r")
-            output = session.wait_for("Added", timeout=15.0)
-            assert "Added" in output
+            session.write("\r")
+            output = session.wait_for_drawn("Added 20 download(s)", timeout=15.0)
+            assert _drawn_contains(output, "Added 20 download(s)")
         finally:
             session.send_ctrl_c()
             session.close()
 
     def test_crlf_handled(self, started_service, runtime_env, nowhere):
-        """Paste with CRLF line endings works."""
+        """A URL typed in the command line with CRLF line endings works: the
+        LF after Enter does nothing at the list."""
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.write(f"{nowhere}/crlf.zip\r\n")
+            session.write(f":{nowhere}/crlf.zip\r\n")
             output = session.wait_for("Added", timeout=8.0)
             assert "Added" in output
         finally:
@@ -647,7 +705,7 @@ class TestInteractivePTY:
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
             # Type a partial command while dashboard refreshes in background.
-            session.write("list")
+            session.write(":list")
             # The dashboard keeps publishing telemetry snapshots; input must not
             # be swallowed. After a moment, submit.
             time.sleep(0.5)
@@ -666,7 +724,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("RUNNING", timeout=8.0)
-            session.send_line("list")
+            session.send_command("list")
             session.wait_for("No downloads found", timeout=8.0)
             task_dir = Path(f"/proc/{session.proc.pid}/task")
             names = [(task / "comm").read_text().strip() for task in task_dir.iterdir()]
@@ -686,7 +744,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env, app_folder)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line(f"download -i {url_file}")
+            session.send_command(f"download -i {url_file}")
             session.wait_for_drawn("Added 2 download(s)", timeout=10.0)
             downloads = _ended(started_service, 2)
         finally:
@@ -705,9 +763,10 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_bracketed_paste(f"{nowhere}/info.zip\r")
+            session.send_bracketed_paste(f"{nowhere}/info.zip")
+            session.write("\r")
             session.wait_for("Added", timeout=8.0)
-            session.send_line("info 1")
+            session.send_command("info 1")
             output = session.wait_for("Download #", timeout=8.0)
             assert "Download #" in output or "not found" in output.lower()
         finally:
@@ -715,11 +774,16 @@ class TestInteractivePTY:
             session.close()
 
     def test_help_command(self, started_service, runtime_env):
-        """'help' shows the command list."""
+        """'help' shows the command list, then the keys (#174): taller than the
+        window, its start shows once the Output area is scrolled to its first
+        line, with Tab then Home."""
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line("help")
+            session.send_command("help")
+            session.wait_for("Keys anywhere:", timeout=8.0)
+            session.write("\t")
+            session.write("\x1b[H")  # Home
             output = session.wait_for("Forge-DL Dashboard Commands", timeout=8.0)
             assert "Forge-DL Dashboard Commands" in output
             assert "download" in output
@@ -735,9 +799,9 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line("list")
+            session.send_command("list")
             session.wait_for_drawn("No downloads found.", timeout=8.0)
-            session.send_line("clear")
+            session.send_command("clear")
             drawn = session._read(timeout=1.0)
             assert not _drawn_contains(drawn, "Output cleared.")
         finally:
@@ -749,7 +813,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line("config")
+            session.send_command("config")
             output = session.wait_for("Unknown command", timeout=5.0)
             assert "Unknown command" in output
         finally:
@@ -773,7 +837,7 @@ class TestInteractivePTY:
             session.wait_for("RUNNING", timeout=8.0)
             # Nothing listens on port 9 here: the download fails at once,
             # and no request leaves the machine.
-            session.send_line(
+            session.send_command(
                 f"download http://127.0.0.1:9/first-row.bin -o {runtime_env / 'first-row.bin'}"
             )
             session.wait_for_drawn("first-row.bin", timeout=10.0)
@@ -804,15 +868,16 @@ class TestInteractivePTY:
             session.close()
 
     def test_multiple_urls_paste(self, started_service, runtime_env, nowhere):
-        """Pasting multiple URLs creates multiple downloads."""
+        """Pasting multiple URLs, then Enter, creates multiple downloads."""
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
             session.send_bracketed_paste(
                 f"{nowhere}/a.zip\n{nowhere}/b.zip\r"
             )
-            output = session.wait_for("Added", timeout=10.0)
-            assert "Added" in output
+            session.write("\r")
+            output = session.wait_for_drawn("Added 2 download(s)", timeout=10.0)
+            assert _drawn_contains(output, "Added 2 download(s)")
         finally:
             session.send_ctrl_c()
             session.close()
@@ -827,7 +892,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line(str(url_file))
+            session.send_command(str(url_file))
             output = session.wait_for("Added 2 download(s)", timeout=10.0)
             assert "Added 2 download(s)" in output
         finally:
@@ -851,7 +916,7 @@ class TestInteractivePTY:
         session = self._start_session(runtime_env)
         try:
             session.wait_for("Forge-DL - CLI Dashboard", timeout=8.0)
-            session.send_line(typed)
+            session.send_command(typed)
             output = session.wait_for(NOT_HTTP, timeout=10.0)
             assert "Error reading URL file" not in output
         finally:

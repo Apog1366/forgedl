@@ -773,6 +773,11 @@ is made.
   download that ran for 40 seconds and completed showed Updated equal to Created,
   since no change of status moved it, and `list`, which shows the download updated
   last first, kept the order in which they were added (#176).
+- The interactive app draws each row's status, the empty part of its bar, the line
+  that says how many earlier or later downloads are not shown, the `Downloads:` count
+  and the `No downloads` hint in the terminal's own text colour, and the reason after
+  `Service: DISCONNECTED` in the same red. They were drawn in black, #000000, the
+  colour of a dark terminal's background, and could not be read there (#175).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

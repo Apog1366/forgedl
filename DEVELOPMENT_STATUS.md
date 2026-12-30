@@ -203,6 +203,10 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   known shows a blank bar and `?%`, and a file of 0 bytes 100% (#169). Its columns
   line up: the file names take as many cells as the longest one shown, at most 30
   (#117, #121).
+  The statuses, the bars' empty part, the line that says how many downloads are not
+  shown, the `Downloads:` count and the `No downloads` hint are in the terminal's own
+  text colour, and the reason after `Service: DISCONNECTED` in its red, so they read
+  on a dark terminal, where black did not (#175).
   While a download runs, the names leave room for its speed in the window's width,
   so in a window of 70 columns or more each row takes one line, its speed at its end,
   also when its name has an emoji with a skin tone (👍🏽), which took 2 more cells to

@@ -165,6 +165,15 @@ def _text(screen: Screen, columns: int, rows: int) -> list[str]:
     ]
 
 
+def _style(cell) -> str:
+    """A cell's style, without the classes and prompt_toolkit's own marks:
+    "" where the app set none, so the cell is in the terminal's own text
+    colour."""
+    return " ".join(
+        part for part in cell.style.split() if not part.startswith(("class:", "["))
+    )
+
+
 def _draw(dashboard: InteractiveDashboard, columns: int, rows: int) -> list[str]:
     """The lines the app's window shows, ``columns`` by ``rows``."""
     return _text(_screen(dashboard, columns, rows), columns, rows)
@@ -227,19 +236,36 @@ class TestTheNewestAnswerAndDownloads:
         assert "Downloads: 22" in drawn
         assert len(_hidden_line(drawn)) == 1
 
-    async def test_the_hidden_rows_line_is_dim_as_the_count_line(
-        self, twenty_two
+    @pytest.mark.parametrize(
+        ("top", "line"),
+        [
+            (None, "15 earlier downloads not shown"),
+            (0, "15 later downloads not shown"),
+            (1, "1 earlier and 14 later downloads not shown"),
+        ],
+        ids=["earlier", "later", "earlier and later"],
+    )
+    async def test_the_hidden_rows_line_has_no_colour_as_the_count_line(
+        self, twenty_two, top: int | None, line: str
     ) -> None:
-        """Criterion 10: no new colour."""
+        """Criterion 10: no new colour. Both are in the terminal's own text
+        colour, in each of the hidden-rows line's forms: they were black, the
+        colour of a dark terminal's background (#175)."""
+        # The list's window from row ``top``, its first row selected; None: the
+        # newest rows, as the app opens.
+        twenty_two._list_top = top
+        twenty_two._selected = None if top is None else top + 1
         screen = _screen(twenty_two, 80, 24)
         drawn = _text(screen, 80, 24)
 
-        hidden = drawn.index("15 earlier downloads not shown")
+        hidden = drawn.index(line)
         count = drawn.index("Downloads: 22")
-        cells = [screen.data_buffer[y][x] for y in (hidden, count) for x in (0, 5)]
-        styles = {cell.style for cell in cells}
-        assert len(styles) == 1
-        assert "black" in styles.pop()
+        cells = [
+            screen.data_buffer[y][x]
+            for y, text in ((hidden, line), (count, "Downloads: 22"))
+            for x in range(len(text))
+        ]
+        assert {_style(cell) for cell in cells} == {""}
 
     async def test_one_earlier_download(self) -> None:
         """At 40 columns a row takes two lines (#141), so the line that says

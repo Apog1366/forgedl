@@ -999,7 +999,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   one code point and brought that back, #171). Each row is a
   download's id, file name, status, a 20-cell bar, its percentage and, while it is
   downloading, its speed; the selected row is drawn in reverse video without its
-  colours, as the command line is, to the window's edge (`_to_edge`). With no size known
+  colours, as the command line is, to the window's edge (`_to_edge`). The status,
+  the bar's empty part, the hidden-rows line, the count line and the `No downloads`
+  hint have no colour, so they take the terminal's own text colour, and the reason
+  after `DISCONNECTED` is in its red: they were black, which prompt_toolkit draws as
+  #000000, not the terminal's black, the background of a dark terminal (#175). With no size known
   (`total_bytes` is None), whatever its status, the bar is blank and the percentage
   reads `?%` (`_progress_pct` gives None); a running one had 99.0%, a full bar, also
   with no byte in (#169). A file of 0 bytes is all in, at 100%. The file names take
@@ -1188,8 +1192,8 @@ loop, prompt_toolkit's, and starts no thread beside it:
   the list's window and the Output area's scroll), `_ScreenControl` lays each out at
   the window's width, and `_shown` takes the first of `_giving_way`'s that fits.
   There the parts give way in one order, each step once the one before is spent: the
-  rows farthest from the selected one, a dim line that says how many are not shown in
-  their place, down to 5 rows (`_KEPT`); the older answers, then the start of the
+  rows farthest from the selected one, a line that says how many are not shown in
+  their place (`_hidden_rows`), down to 5 rows (`_KEPT`); the older answers, then the start of the
   newest, down to 5 lines; the rows, down to the selected row; the answers, down to
   the newest answer's last line; the blank lines and the Output heading; the title
   and the service line; the hidden-rows line, the selected row and the count line;

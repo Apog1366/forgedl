@@ -1095,12 +1095,13 @@ class _Drawn:
 
 def _hidden_rows(count: int, later: int = 0) -> str:
     """The line shown in the place of the ``count`` rows before the rows
-    shown and the ``later`` ones after them, dim as the count line is."""
+    shown and the ``later`` ones after them, in the terminal's own text colour
+    as the count line is (#175)."""
     if count and later:
-        return f"[black]{count} earlier and {later} later downloads not shown[/]"
+        return f"{count} earlier and {later} later downloads not shown"
     hidden, when = (count, "earlier") if count or not later else (later, "later")
     downloads = "download" if hidden == 1 else "downloads"
-    return f"[black]{hidden} {when} {downloads} not shown[/]"
+    return f"{hidden} {when} {downloads} not shown"
 
 
 def _list_window(count: int, selected: int | None, top: int | None, rows: int) -> int:
@@ -2570,10 +2571,9 @@ class InteractiveDashboard:
         elif conn.service_connected:
             service = "Service: [green]RUNNING[/]"
         elif conn.last_error:
-            service = (
-                "Service: [red]DISCONNECTED[/] "
-                f"[black]({escape(str(conn.last_error))})[/]"
-            )
+            # The reason in the red of DISCONNECTED, as the app writes an error
+            # whole in red (#175).
+            service = f"Service: [red]DISCONNECTED ({escape(str(conn.last_error))})[/]"
         else:
             service = "Service: [red]STOPPED[/]"
 
@@ -2583,7 +2583,7 @@ class InteractiveDashboard:
             title="[bold cyan]Forge-DL - CLI Dashboard[/]",
             service=service,
             rows=partial(self._download_rows, downloads, selected=selected),
-            count=f"[black]Downloads: {len(downloads)}[/]",
+            count=f"Downloads: {len(downloads)}",
             answers=tuple(self._feedback),
             selected=selected,
             top=self._list_top,
@@ -2618,7 +2618,7 @@ class InteractiveDashboard:
         each row takes more than a line whatever its name.
         """
         if not downloads:
-            return ("[black]No downloads. Press a to add one, ? for the keys.[/]",)
+            return ("No downloads. Press a to add one, ? for the keys.",)
         room = None
         if width is not None:
             running = any(dl.status == DownloadStatus.DOWNLOADING for dl in downloads)
@@ -2664,8 +2664,8 @@ class InteractiveDashboard:
         line = (
             f"  [bold]#{dl.id:<4}[/] "
             f"{_styled(_fit(dl.filename, name_width), 'white')} "
-            f"{_styled(f'{dl.status:<11}', 'black')} "
-            f"[green]{filled}[/][black]{blank}[/] "
+            f"{escape(f'{dl.status:<11}')} "
+            f"[green]{filled}[/]{blank} "
             f"[yellow]{shown}[/]"
         )
         # Only a running download has a speed: the service may still carry

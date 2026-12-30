@@ -39,7 +39,12 @@ from forgedl.interactive.app import (
     _list_window,
     _pasted,
 )
-from forgedl.interactive.app_state import AppSnapshot, AppState, DownloadView
+from forgedl.interactive.app_state import (
+    AppSnapshot,
+    AppState,
+    ConnectionStatus,
+    DownloadView,
+)
 from forgedl.interactive.command_interface import COMMANDS
 
 SHA = "5576a58a474142a55f619be58eea2c14d7d7937cb99d5ef600a704fcde5ddbd8"
@@ -52,8 +57,9 @@ CHANGED = {
     "CANCEL_DOWNLOAD": "cancelled",
     "RETRY_DOWNLOAD": "scheduled",
 }
-# The styles the app drew in before the key bar: no colour is new (#174).
-STYLES = {"bold", "cyan", "green", "black", "white", "yellow", "red", "reverse"}
+# The styles the app drew in before the key bar: no colour is new (#174). Black
+# is not one of them: the parts drawn in black have no colour (#175).
+STYLES = {"bold", "cyan", "green", "white", "yellow", "red", "reverse"}
 # The key bars as text: each key and what it does, two spaces between them. At
 # 100 columns the list's bar leaves out v and Tab; from 113, it has them.
 LIST_BAR = (
@@ -144,6 +150,13 @@ async def _until(predicate, timeout: float = 5.0) -> None:
         await asyncio.sleep(0.01)
 
 
+def _style(cell) -> str:
+    """A cell's style, without the classes and prompt_toolkit's own marks."""
+    return " ".join(
+        part for part in cell.style.split() if not part.startswith(("class:", "["))
+    )
+
+
 class _App(SimpleNamespace):
     """The running app: its dashboard, its service, its keys' pipe and the
     screen it last drew."""
@@ -167,15 +180,15 @@ class _App(SimpleNamespace):
         classes and prompt_toolkit's own marks."""
         screen = self.screen()
         row = screen.data_buffer[y]
-        return {
-            " ".join(
-                part
-                for part in row[x].style.split()
-                if not part.startswith(("class:", "["))
-            )
-            for x in range(self.size.columns)
-            if row[x].char.strip()
-        }
+        return {_style(row[x]) for x in range(self.size.columns) if row[x].char.strip()}
+
+    def cells(self, y: int, text: str) -> list[str]:
+        """The style of each cell of ``text``, where it first is on line
+        ``y``, as :meth:`styles` gives it: "" where the app set none, so the
+        cell is in the terminal's own text colour."""
+        start = self.lines()[y].index(text)
+        row = self.screen().data_buffer[y]
+        return [_style(row[x]) for x in range(start, start + len(text))]
 
     def selected(self) -> int | None:
         """The number of the download whose row is drawn in reverse video."""
@@ -770,7 +783,7 @@ class TestNoNewColour:
 
             assert app.styles(selected) == {"reverse"}
             assert all("reverse" in row[x].style.split() for x in range(100))
-            assert app.styles(other) == {"bold", "white", "black", "green", "yellow"}
+            assert app.styles(other) == {"bold", "white", "", "green", "yellow"}
 
     async def test_every_style_on_the_screen_is_the_apps(self) -> None:
         async with running() as app:
@@ -785,6 +798,97 @@ class TestNoNewColour:
                     for word in style.split()
                 }
                 assert used <= STYLES
+
+
+# ---------------------------------------------------------------------------
+# Readable on a dark terminal (#175)
+# ---------------------------------------------------------------------------
+class TestNothingInBlack:
+    """The status words, each bar's empty part, the hidden-downloads line, the
+    count line and the No-downloads hint have no colour, so they are in the
+    terminal's own text colour. They were in black, #000000, the colour of a
+    dark terminal's background. The reason after DISCONNECTED is in its red.
+    The rest of the screen keeps its colours."""
+
+    @pytest.mark.parametrize(
+        "status",
+        ["pending", "downloading", "paused", "completed", "failed", "cancelled"],
+    )
+    async def test_a_row(self, status: str) -> None:
+        """Its status and the dashes after the green have no colour; its
+        number, its name, the green part and its percentage keep theirs."""
+        filled, blank = InteractiveDashboard._progress_bar(50.0)
+        async with running([_view(1, status), _view(2)]) as app:
+            y = next(y for y, line in enumerate(app.lines()) if line[:5] == "  #1 ")
+            bar = app.cells(y, filled + blank)
+
+            assert set(app.cells(y, "#1")) == {"bold"}
+            assert set(app.cells(y, "file-01.bin")) == {"white"}
+            assert set(app.cells(y, status)) == {""}
+            assert set(bar[: len(filled)]) == {"green"}
+            assert set(bar[len(filled) :]) == {""}
+            assert set(app.cells(y, " 50.0%")) == {"yellow"}
+
+    @pytest.mark.parametrize(
+        ("keys", "line"),
+        [
+            ("", "16 earlier downloads not shown"),
+            (HOME, "16 later downloads not shown"),
+            (HOME + DOWN * 24, "1 earlier and 15 later downloads not shown"),
+        ],
+        ids=["earlier", "later", "earlier and later"],
+    )
+    async def test_the_hidden_downloads_line(self, keys: str, line: str) -> None:
+        async with running(40) as app:
+            await app.keys(keys)
+            lines = app.lines()
+
+            assert set(app.cells(lines.index(line), line)) == {""}
+
+    async def test_the_count_line(self) -> None:
+        async with running() as app:
+            count = app.lines().index("Downloads: 3")
+
+            assert set(app.cells(count, "Downloads: 3")) == {""}
+
+    async def test_the_no_downloads_hint(self) -> None:
+        hint = "No downloads. Press a to add one, ? for the keys."
+        async with running(0) as app:
+            y = app.lines().index(hint)
+
+            assert set(app.cells(y, hint)) == {""}
+
+    @pytest.mark.parametrize(
+        ("connection", "state", "style"),
+        [
+            (ConnectionStatus(service_connected=True), "RUNNING", "green"),
+            (
+                ConnectionStatus(service_connected=True, service_stopping=True),
+                "STOPPING",
+                "yellow",
+            ),
+            (ConnectionStatus(), "STOPPED", "red"),
+            (
+                ConnectionStatus(last_error="[Errno 111] Connection refused"),
+                "DISCONNECTED ([Errno 111] Connection refused)",
+                "red",
+            ),
+        ],
+        ids=["running", "stopping", "stopped", "disconnected"],
+    )
+    async def test_the_service_line(
+        self, connection: ConnectionStatus, state: str, style: str
+    ) -> None:
+        """Its state is in its colour, and a disconnected service's reason in
+        the red of DISCONNECTED, as the app writes an error whole in red."""
+        async with running() as app:
+            app.state.publish(replace(app.state.snapshot, connection=connection))
+            line = f"Service: {state}"
+            lines = await app.drawn(lambda lines: line in lines)
+            y = lines.index(line)
+
+            assert set(app.cells(y, "Service:")) == {""}
+            assert set(app.cells(y, state)) == {style}
 
 
 # ---------------------------------------------------------------------------
@@ -873,7 +977,13 @@ class TestTheListsWindow:
         ],
     )
     def test_the_hidden_rows_line(self, earlier: int, later: int, line: str) -> None:
-        assert Text.from_markup(_hidden_rows(earlier, later)).plain == line
+        """In each of its forms, with no style: in the terminal's own text
+        colour, never black (#175)."""
+        text = Text.from_markup(_hidden_rows(earlier, later))
+
+        assert text.plain == line
+        assert not text.spans
+        assert not text.style
 
 
 @pytest.mark.parametrize(

@@ -257,7 +257,7 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   as one character, so a letter typed after Left never goes between ☝ and its skin
   tone, and Backspace after ☝🏽 deletes it whole (#169). A letter a zero-width joiner
   joins after a virama in Indic text, as क्‍ष, shows whole there, in the rows and in
-  `info`. Left, Right, Backspace and Delete take a letter with the signs on it, as
+  `info`, with no blank cell after it, also with Rich 13 (#180). Left, Right, Backspace and Delete take a letter with the signs on it, as
   कि, क् or क्‍ष, as one character, so Backspace after कि deletes it whole (#171).
   Their Emacs keys, Ctrl+B, Ctrl+F and Ctrl+D, take an emoji and a letter with its
   signs whole as they do (#171).

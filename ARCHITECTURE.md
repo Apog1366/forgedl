@@ -1166,6 +1166,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   counts as joined (`_UNJOINED`). `_name_column` measures the names by it, and `_fit`
   cuts and pads them by it (`_sized`, which keeps Rich's `set_cell_size` for a text
   Rich counts alike), so the row of `ന്‍x-malayalam.bin` lines up.
+  Rich 13 counts the letter joined after a virama too, so क्‍ष took 2 cells there and
+  tmux 3.4 left the second blank, `क्‍ष -hindi.bin` (#180). `_cell_len` leaves out the
+  cells of such a letter (`_JOINED_ON`), so क्‍ष takes 1 with every Rich, and `_lines`
+  lets Rich lay out a line that fits the window by `_cell_len` as wide as Rich counts
+  it, so a row that fills the window is not folded.
   A spacing mark, as the vowel signs ा ि ी (Hindi) and ා (Sinhala), is 1 cell to the
   C library and tmux 3.4, none to Rich 15 and prompt_toolkit; Rich 13 counts it as
   the C library does. So नाम was 3 cells to tmux 3.4 and 2 to the app: at 80x24 the

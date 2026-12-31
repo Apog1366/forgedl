@@ -1784,10 +1784,6 @@ INDIC_ZWJ = {
 }
 KSSA, SHRI, CHILLU = INDIC_ZWJ.values()
 END = "\x1b[F"
-# Rich 13 counts each letter a ZWJ joins, as prompt_toolkit does: क्‍ष is 2.
-rich_joins_letters = pytest.mark.skipif(
-    cell_len(KSSA) != 1, reason="Rich 13 counts each letter a ZWJ joins"
-)
 
 
 def _tmux_cells(text: str) -> int:
@@ -1803,27 +1799,21 @@ def _tmux_cells(text: str) -> int:
     return cells
 
 
-def _letters(text: str) -> str:
-    """``text`` as tmux 3.4 shows it in the app: क्‍ष and ශ්‍රී in 1 cell, and
-    blank after each the cells more that Rich counts (Rich 13 counts 2)."""
-    for letter in (KSSA, SHRI):
-        text = text.replace(letter, letter + " " * (cell_len(letter) - 1))
-    return text
-
-
 class TestALetterAZwjJoinsAfterAVirama:
     """Line 1 of #171's QA digest: ``download -o 'क्‍ष-hindi.bin' URL`` (also
     ශ්‍රී and ന്‍x) at 80x24 in tmux 3.4 showed ``क्-hindi.bin`` in its row and
     in ``info``, and ``info क्‍ष-ශ්‍රී-end`` typed showed ``info क्-ශ්ී-end``.
     What the ZWJ joins on was carried in a class of the virama's cell, which
     prompt_toolkit merges into the cell before it, so the class was lost. The
-    x of ന്‍x, which tmux 3.4 does not join, takes a cell of its own."""
+    x of ന്‍x, which tmux 3.4 does not join, takes a cell of its own.
+
+    Line 2 of #180's QA digest: with Rich 13.0, which counts क्‍ष and ශ්‍රී as 2
+    cells, their rows read ``क्‍ष -hindi.bin``, a blank cell after the letter."""
 
     async def test_each_row_and_its_info_show_its_name(self) -> None:
         names = [f"{letter}-{script}.bin" for script, letter in INDIC_ZWJ.items()]
         names.append("plain.bin")
-        shown = list(map(_letters, names))
-        column = max(map(_tmux_cells, shown))
+        column = max(map(_tmux_cells, names))
         played = _Played(_Tmux(80, 24))
         answers = []
         async with played.running(names):
@@ -1842,12 +1832,24 @@ class TestALetterAZwjJoinsAfterAVirama:
         assert rows[3:8] == [
             f"  #{i:<4} {name}{' ' * (column - _tmux_cells(name))} completed   "
             f"{'#' * 20} 100.0%"
-            for i, name in enumerate(shown, 1)
+            for i, name in enumerate(names, 1)
         ] + ["Downloads: 4"]
         assert columns == [8 + column] * 4
-        assert answers == [
-            list(map(_letters, info(i, name))) for i, name in enumerate(names[:3], 1)
-        ]
+        assert answers == [info(i, name) for i, name in enumerate(names[:3], 1)]
+
+    async def test_a_running_row_that_fills_the_window_is_one_line(self) -> None:
+        """At 80 columns, with the widest speed and a name cut for it: Rich 13
+        counts the row as 81 cells, and is not to fold its speed (#180)."""
+        played = _Played(_Tmux(80, 24))
+        name = KSSA + "-a-long-name-for-the-row.bin"
+        view = _thumbs(457, 1023.9 * 1024, name)
+        async with played.running([view]):
+            lines = await played.until(lambda drawn: "Downloads: 1" in drawn)
+
+        assert lines[3].startswith("  #1    " + KSSA + "-a-long-name")
+        assert lines[3].endswith("…" + " downloading #########-----------  45.7% 1023.9 KB/s")
+        assert _tmux_cells(lines[3]) == 80
+        assert lines[4] == "Downloads: 1"
 
     async def test_the_input_line_shows_them(self) -> None:
         """Typed, then Home and End: the cursor goes back to the text's end."""
@@ -1865,15 +1867,15 @@ class TestALetterAZwjJoinsAfterAVirama:
             await played.until(lambda drawn: buffer.cursor_position == len(typed))
             end_at = played.terminal.x
 
-        assert shown[-1] == _letters(typed)
-        assert typed_at == end_at == _tmux_cells(_letters(typed))
+        assert shown[-1] == typed
+        assert typed_at == end_at == _tmux_cells(typed)
 
     @pytest.mark.parametrize("letter", INDIC_ZWJ.values(), ids=list(INDIC_ZWJ))
     def test_it_is_one_character_of_the_screen(self, letter: str) -> None:
         """In the cells the app counts, written whole after they are erased,
         and the cell after it at its own column: ന്‍x takes 2, as tmux 3.4
         draws it. The class that carried what the ZWJ joins on is dropped."""
-        counted = _tmux_cells(_letters(letter))
+        counted = _tmux_cells(letter)
         line = _lines(Console(), Text("a" + letter + "b"), 8)
 
         cells, escapes = _laid(line[0], 8)
@@ -1888,7 +1890,6 @@ class TestALetterAZwjJoinsAfterAVirama:
         assert escapes[counted + 1] == f"\x1b[{counted + 2}G"
         assert not any("emoji-joined" in cell.style for cell in cells)
 
-    @rich_joins_letters
     def test_the_letter_before_the_virama_carries_what_is_joined(self) -> None:
         """In the input line, what the ZWJ joins on is carried in the class of
         क, not of the virama, which prompt_toolkit merges into क's cell."""
@@ -1949,6 +1950,15 @@ class TestALetterAZwjJoinsAfterAVirama:
         assert _name_column([name]) == _cell_len(name) == _tmux_cells(name) == 16
         for width in range(1, 19):
             assert _cell_len(_fit(name, width)) == width, width
+
+    @pytest.mark.parametrize("letter", [KSSA, SHRI, KSSA + "्" + ZWJ + "म"])
+    def test_a_joined_letter_is_measured_as_1_cell(self, letter: str) -> None:
+        """With Rich 13 too, which counts each letter joined (#180)."""
+        name = letter + "-name.bin"
+
+        assert _name_column([name]) == _tmux_cells(name) == 10
+        for width in range(1, 13):
+            assert _tmux_cells(_fit(name, width)) == width, width
 
 
 # Line 3 of #171's QA digest: names with spacing marks, 1 cell each to the C

@@ -274,7 +274,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   `download -i FILE URL` adds nothing and says to give a URL or `-i FILE`, not both,
   as the CLI does (#157).
 - A name, path or URL in quotes is one argument, without them:
-  `download -o 'my file.bin' URL` saves `my file.bin`, as in the CLI (#180).
+  `download -o 'my file.bin' URL` saves `my file.bin`, as in the CLI (#180). So is the
+  path of a file of URLs typed alone, as `~/'my urls.txt'` (#182).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a

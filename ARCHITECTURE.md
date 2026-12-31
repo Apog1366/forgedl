@@ -961,7 +961,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   where a word starts, after a `/` or right after another such part, and never in a
   word that starts as a URL, so an apostrophe in a name or a pasted URL is text; a
   backslash is text too. A quote never closed is an error (`open_quote`), and nothing
-  is sent.
+  is sent. `_typed_alone` reads a line with no command by the same rule, so
+  `~/'my urls.txt'` is `~/my urls.txt` and `'urls.txt` has a quote never closed; text
+  that names a file as it is typed, quotes and all, is that file, and a path with
+  spaces out of quotes is one argument (#182).
   Up and Down in the command line put a command from the history in it with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen

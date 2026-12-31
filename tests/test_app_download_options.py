@@ -256,6 +256,70 @@ class TestQuotes:
         assert await typed(text) == ["Added 1 download(s) from my urls.txt."]
         assert [a["url"] for a in service.added] == [URL]
 
+    @pytest.mark.parametrize("command", ["", "download "])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "~/'my urls.txt'",
+            "'~/my urls.txt'",
+            "./'sub dir'/'my urls.txt'",
+            './"sub dir"/"my urls.txt"',
+            "'sub dir'/'my urls.txt'",
+            "lists/'sub dir'/'my urls.txt'",
+        ],
+    )
+    async def test_a_path_quoted_in_part(
+        self, typed, service, tmp_path, monkeypatch, command: str, path: str
+    ) -> None:
+        """Typed alone as given to download, wherever its quotes open (#182):
+        ``~/'my urls.txt'`` alone kept them, and named no file."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        for folder in (".", "sub dir", "lists/sub dir"):
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            Path(folder, "my urls.txt").write_text(f"{URL}\n")
+
+        name = path.replace("'", "").replace('"', "")
+        assert await typed(command + path) == [f"Added 1 download(s) from {name}."]
+        assert [a["url"] for a in service.added] == [URL]
+
+    @pytest.mark.parametrize("path", ["./'my urls.txt'", "./a 'b' c.txt"])
+    async def test_a_file_whose_name_holds_the_quotes(
+        self, typed, service, tmp_path, monkeypatch, path: str
+    ) -> None:
+        """Typed alone as it is named, it is that file."""
+        monkeypatch.chdir(tmp_path)
+        Path(path).write_text(f"{URL}\n")
+        assert await typed(path) == [f"Added 1 download(s) from {path}."]
+        assert [a["url"] for a in service.added] == [URL]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "'urls.txt",
+            "'my urls.txt",
+            "'http://h/x.bin",
+            '"http://h/x.bin',
+            "~/'my urls.txt",
+            "./'sub dir'/\"my urls.txt",
+        ],
+    )
+    def test_a_quote_never_closed_typed_alone(self, text: str) -> None:
+        """It was 'Error reading URL file' or 'Unknown command' (#182)."""
+        command = InteractiveDashboard(app_state=AppState()).command
+        quote = '"' if '"' in text else "'"
+
+        parsed = command.parse(text)
+
+        assert parsed.args == []
+        assert command.validate(parsed) == f"No closing {quote} in: {text}"
+
+    @pytest.mark.parametrize("text", ["config 'x", "config 'x'", "it's"])
+    def test_an_unknown_command_with_a_quote(self, text: str) -> None:
+        command = InteractiveDashboard(app_state=AppState()).command
+        error = command.validate(command.parse(text))
+        assert error.startswith("Unknown command: ")
+
     @pytest.mark.parametrize("quote", ["'", '"'])
     def test_a_quote_never_closed_sends_nothing_and_says_so(self, quote: str) -> None:
         command = InteractiveDashboard(app_state=AppState()).command

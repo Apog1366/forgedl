@@ -956,6 +956,12 @@ loop, prompt_toolkit's, and starts no thread beside it:
   (`ftp://`), typed alone or given to `download`, and one with no scheme
   (`example.com/file.bin`) given to `download` go to the service, which refuses all
   but HTTP and HTTPS and says so (#141).
+  `_words` splits a command's arguments at the spaces, a part in quotes kept whole
+  without them, as the CLI gets it from the shell (#180). A quote opens a part only
+  where a word starts, after a `/` or right after another such part, and never in a
+  word that starts as a URL, so an apostrophe in a name or a pasted URL is text; a
+  backslash is text too. A quote never closed is an error (`open_quote`), and nothing
+  is sent.
   Up and Down in the command line put a command from the history in it with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen

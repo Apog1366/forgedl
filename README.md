@@ -157,6 +157,11 @@ nothing after it, or an option `download` does not take, as `-w`, adds nothing a
 says which. `-i FILE` takes no URL beside it: `download -i FILE URL` adds nothing and
 says to give one or the other, as `forgedl download` does.
 
+A name or path with spaces goes in quotes, single or double, as in the shell:
+`download -o 'my file.bin' URL` saves `my file.bin`. A quote never closed adds
+nothing and says so. An apostrophe inside a word (`it's.bin`) or in a URL needs no
+quotes, and a backslash is a character like any other.
+
 ### The commands
 
 `forgedl` with a command runs it and exits. [COMMANDS.md](COMMANDS.md) has every

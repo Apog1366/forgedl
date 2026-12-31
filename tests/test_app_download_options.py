@@ -11,6 +11,10 @@ The commands are typed as the app reads them (``CommandInterface.parse``) and
 their answers drawn as its output area shows them. The service is a stand-in
 that checks each URL as the service does (``http_url``) and records what it
 was sent.
+
+An argument in quotes is one, without them, as the CLI's download gets it
+from the shell (#180): ``download -o 'my file.bin' URL`` saved the URL as
+``'my`` and answered ``Error: Invalid URL`` for ``file.bin'``.
 """
 
 from __future__ import annotations
@@ -202,3 +206,62 @@ class TestTheOptionsStillWork:
         assert await typed("download -urls.txt") == [
             "Added 1 download(s) from -urls.txt."
         ]
+
+
+class TestQuotes:
+    @pytest.mark.parametrize(
+        ("typed_path", "name"),
+        [
+            ("'x.bin'", "x.bin"),
+            ("'my file.bin'", "my file.bin"),
+            ('"my file.bin"', "my file.bin"),
+            ("'my  file'.bin", "my  file.bin"),
+            ("sub/'my file.bin'", "sub/my file.bin"),
+            ("\"it's here.bin\"", "it's here.bin"),
+            ("""'it'"'"'s here.bin'""", "it's here.bin"),
+            ("it's.bin", "it's.bin"),  # an apostrophe in a word is text
+            ("a\\b.bin", "a\\b.bin"),  # and so is a backslash
+        ],
+    )
+    async def test_o_takes_a_quoted_name_as_the_shell_gives_it(
+        self, typed, service, tmp_path, monkeypatch, typed_path: str, name: str
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        assert await typed(f"download -o {typed_path} {URL}") == [
+            "Added 1 download(s)."
+        ]
+        assert [(a["url"], a["output_path"]) for a in service.added] == [
+            (URL, str(tmp_path / name))
+        ]
+
+    @pytest.mark.parametrize("text", [f"download '{URL}'", f'"{URL}"', f"'{URL}'"])
+    async def test_a_url_in_quotes(self, typed, service, text: str) -> None:
+        assert await typed(text) == ["Added 1 download(s)."]
+        assert [a["url"] for a in service.added] == [URL]
+
+    async def test_a_url_keeps_the_quotes_in_it(self, typed, service) -> None:
+        """A URL may hold an apostrophe: a pasted one is sent as copied."""
+        urls = ["http://127.0.0.1:9/'a'.bin", "http://127.0.0.1:9/it's.bin"]
+        assert await typed("download " + " ".join(urls)) == ["Added 2 download(s)."]
+        assert [a["url"] for a in service.added] == urls
+
+    @pytest.mark.parametrize(
+        "text", ["download -i 'my urls.txt'", "download 'my urls.txt'", "'my urls.txt'"]
+    )
+    async def test_a_quoted_file_of_urls(
+        self, typed, service, tmp_path, monkeypatch, text: str
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path("my urls.txt").write_text(f"{URL}\n")
+        assert await typed(text) == ["Added 1 download(s) from my urls.txt."]
+        assert [a["url"] for a in service.added] == [URL]
+
+    @pytest.mark.parametrize("quote", ["'", '"'])
+    def test_a_quote_never_closed_sends_nothing_and_says_so(self, quote: str) -> None:
+        command = InteractiveDashboard(app_state=AppState()).command
+        text = f"download -o {quote}my file.bin {URL}"
+
+        parsed = command.parse(text)
+
+        assert parsed.args == []
+        assert command.validate(parsed) == f"No closing {quote} in: {text}"

@@ -72,8 +72,51 @@ class ParsedCommand:
 
     raw: str  # the raw trimmed text as typed
     command: str  # canonical command name (lowercased)
-    args: list[str]  # arguments split on whitespace
+    args: list[str]  # arguments split on whitespace, but in quotes (_words)
     is_bare_url: bool = False  # True when the raw text is a bare URL
+    open_quote: str = ""  # the quote an argument opens and nothing closes
+
+
+class _OpenQuote(ValueError):
+    """A word opens a quote that nothing closes; its text is the quote."""
+
+
+def _words(text: str) -> list[str]:
+    """``text`` split at its spaces, a part in quotes kept whole without them,
+    as a shell passes it: ``-o 'my file.bin'`` is ``-o`` and ``my file.bin``
+    (#180).
+
+    Unlike in a shell, a quote opens a part only where a word starts, after a
+    ``/`` or right after another part in quotes (``~/"my file".bin``), so the
+    apostrophe of ``it's.bin`` is text; a word that starts as a URL holds its
+    quotes as they are, so a pasted URL is sent as it was copied; and a
+    backslash is text.
+
+    :raises _OpenQuote: when a quote that opens a part is never closed.
+    """
+    words: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        url = _URL_SCHEME.match(text, i) is not None
+        word = ""
+        opens = not url
+        while i < len(text) and not text[i].isspace():
+            char = text[i]
+            if opens and char in "'\"":
+                end = text.find(char, i + 1)
+                if end < 0:
+                    raise _OpenQuote(char)
+                word += text[i + 1 : end]
+                i = end + 1
+                continue
+            word += char
+            opens = char == "/" and not url
+            i += 1
+        words.append(word)
+    return words
 
 
 class CommandHistory:
@@ -323,8 +366,18 @@ class CommandInterface:
             # with spaces in it is one argument), or a URL of another scheme,
             # which the service refuses, saying it takes only HTTP and HTTPS.
             return ParsedCommand(raw=raw, command="download", args=[raw])
-        args = parts[1].split() if len(parts) > 1 else []
-        return ParsedCommand(raw=text.strip(), command=cmd, args=args)
+        try:
+            if cmd not in COMMANDS and raw[0] in "'\"":
+                # A URL or the path of a file of URLs, typed alone in quotes.
+                words = _words(raw)
+                if len(words) == 1 and (
+                    is_file_input(words[0]) or _URL_SCHEME.match(words[0])
+                ):
+                    return ParsedCommand(raw=raw, command="download", args=words)
+            args = _words(parts[1]) if len(parts) > 1 else []
+        except _OpenQuote as exc:
+            return ParsedCommand(raw=raw, command=cmd, args=[], open_quote=str(exc))
+        return ParsedCommand(raw=raw, command=cmd, args=args)
 
     def validate(self, parsed: ParsedCommand) -> str | None:
         """Structural validation only. Returns an error string or None.
@@ -334,6 +387,8 @@ class CommandInterface:
         """
         if parsed.command not in COMMANDS:
             return f"Unknown command: '{escape(parsed.raw)}' (type 'help' for commands)"
+        if parsed.open_quote:
+            return f"No closing {parsed.open_quote} in: {escape(parsed.raw)}"
         if parsed.command in ("download", "info", "pause", "resume", "cancel", "retry", "verify"):
             if not parsed.args:
                 return f"No argument provided for '{parsed.command}'"

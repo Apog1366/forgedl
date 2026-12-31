@@ -257,7 +257,7 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   as one character, so a letter typed after Left never goes between ☝ and its skin
   tone, and Backspace after ☝🏽 deletes it whole (#169). A letter a zero-width joiner
   joins after a virama in Indic text, as क्‍ष, shows whole there, in the rows and in
-  `info`. Left, Right, Backspace and Delete take a letter with the signs on it, as
+  `info`, with no blank cell after it, also with Rich 13 (#180). Left, Right, Backspace and Delete take a letter with the signs on it, as
   कि, क् or क्‍ष, as one character, so Backspace after कि deletes it whole (#171).
   Their Emacs keys, Ctrl+B, Ctrl+F and Ctrl+D, take an emoji and a letter with its
   signs whole as they do (#171).
@@ -273,6 +273,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   does not take (`download -x URL`), add nothing and name the option (#157).
   `download -i FILE URL` adds nothing and says to give a URL or `-i FILE`, not both,
   as the CLI does (#157).
+- A name, path or URL in quotes is one argument, without them:
+  `download -o 'my file.bin' URL` saves `my file.bin`, as in the CLI (#180).
 - A file name or an error text that ends in a backslash prints with one, as in the
   CLI (#58).
 - A file name, URL, path, status, error text or typed argument prints as written: a

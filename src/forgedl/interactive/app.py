@@ -177,7 +177,14 @@ def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTupl
     ☝🏽, or with VS16, as ❤️, takes 2 cells, as tmux 3.4 draws it
     (:func:`_widened`, :func:`_padded`)."""
     content = _marked(_widened_text(content))
-    lines = list(split_lines(_text_to_fragments(console, content, width)))
+    text = content.plain
+    if "\n" not in text and _cell_len(text) <= width:
+        # Rich 13 counts क्‍ष as 2 cells (_cell_len): a row that fills the window
+        # is still one line.
+        layout = max(width, cell_len(text))
+    else:
+        layout = width
+    lines = list(split_lines(_text_to_fragments(console, content, layout)))
     # Rich ends the text with a newline, after which no text is shown.
     if lines and not fragment_list_to_text(lines[-1]):
         lines.pop()
@@ -295,6 +302,9 @@ def _wrapped(line: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
 # the class of ന's cell the x went under the cell after it. So a ZWJ joins no
 # such character to a character of the screen (_EMOJI), and the names are
 # measured and cut by the cells tmux 3.4 draws them in (_cell_len).
+# Rich 13 counts what a ZWJ joins on after a virama, so there क्‍ष took 2 cells,
+# and tmux 3.4 left the second blank: क्‍ष -hindi.bin (#180). _cell_len counts it
+# as Rich 15 does.
 #
 # A character of 1 cell with VS16 after it, as ❤️ or ♀️, is 2 cells to Rich 15
 # and tmux 3.4, 1 to prompt_toolkit. In a line with a flag or a skin tone, the
@@ -363,6 +373,10 @@ _EMOJI = re.compile(f".(?:{_VS16}|{_TONE}|{_KEYCAP}|{_ZWJ}{_JOINS})*", re.S)
 # A ZWJ and the printable ASCII character after it, which tmux 3.4 does not
 # join to the character before (_cell_len).
 _UNJOINED = re.compile(f"{_ZWJ}([ -~])")
+# A ZWJ with a character before it, and the one it joins on; and the combining
+# class Unicode gives each virama (्, ්).
+_JOINED_ON = re.compile(f"(?<=.){_ZWJ}({_JOINS})", re.S)
+_VIRAMA = 9
 # The class of the cell after an emoji that takes a cell more than
 # prompt_toolkit counts (_emoji), which is its second cell.
 _EMOJI_SECOND = "class:emoji-second"
@@ -405,12 +419,20 @@ def _cell_len(text: str) -> int:
     character after a ZWJ, which tmux 3.4 does not join to the character
     before and Rich 15 counts as joined (:data:`_UNJOINED`); and those of each
     spacing mark that Rich counts as fewer (:func:`_spacing`): Rich 15 counts
-    none, Rich 13 as the C library does."""
+    none, Rich 13 as the C library does. Less those Rich 13 counts in a
+    character a ZWJ joins on after a virama, as the ष of क्‍ष, which tmux 3.4
+    draws in the cell before and Rich 15 counts as none (#180)."""
     cells = cell_len(_widened(text))
     if text.isascii():
         return cells
     unjoined = _UNJOINED.findall(text)
     cells += sum(cell_len(char) - cell_len(_ZWJ + char) for char in unjoined)
+    cells -= sum(
+        cell_len(found[0])
+        for found in _JOINED_ON.finditer(text)
+        if unicodedata.combining(text[found.start() - 1]) == _VIRAMA
+        and not _spacing(found[1])
+    )
     marks = [char for char in text if _spacing(char)]
     return cells + sum(max(0, _spacing(char) - cell_len(char)) for char in marks)
 
@@ -473,8 +495,8 @@ def _emoji(text: str) -> list[_Emoji]:
     * 👨‍💻 is 2 cells to Rich 15, 4 to prompt_toolkit, which counts each emoji
       a ZWJ joins (🏳️‍🌈 and ❤️‍🔥 3, a family of three 6): what its first ZWJ
       joins on is not counted, and a cell is put after it where its first
-      emoji is 1 cell, as 🏳️. So with क्‍ष, 1 cell to Rich 15, 2 to
-      prompt_toolkit: what its ZWJ joins on, ‍ष, is not counted.
+      emoji is 1 cell, as 🏳️. So with क्‍ष, 1 cell to Rich 15 and tmux 3.4,
+      2 to Rich 13 and prompt_toolkit: what its ZWJ joins on, ‍ष, is not counted.
     * A letter with a spacing mark, as ना, is counted as the cells tmux 3.4
       draws it in, 2 (:func:`_cell_len`), and prompt_toolkit counts 1: a cell
       is put after it for each of its marks.

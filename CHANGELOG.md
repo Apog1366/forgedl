@@ -778,6 +778,15 @@ is made.
   and the `No downloads` hint in the terminal's own text colour, and the reason after
   `Service: DISCONNECTED` in the same red. They were drawn in black, #000000, the
   colour of a dark terminal's background, and could not be read there (#175).
+- The interactive app's command line takes an argument in quotes as one, without them,
+  as the shell gives it to the CLI. Typed there, `download -o 'x.bin' URL` saved a
+  file named `'x.bin'`, and `download -o 'my file.bin' URL` saved the URL as `'my` and
+  said `Error: Invalid URL` for `file.bin'`. A quote never closed now sends nothing
+  and says so; an apostrophe inside a word or a URL is kept (#180).
+- With Rich 13, the interactive app shows no blank cell after a letter a zero-width
+  joiner joins after a virama. In tmux 3.4 a download saved as `क्‍ष-hindi.bin` read
+  `क्‍ष -hindi.bin` in its row, its name column one cell wider, as Rich 13 counts the
+  joined letter as a cell of its own (#180).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

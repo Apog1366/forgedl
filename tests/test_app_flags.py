@@ -1851,6 +1851,56 @@ class TestALetterAZwjJoinsAfterAVirama:
         assert _tmux_cells(lines[3]) == 80
         assert lines[4] == "Downloads: 1"
 
+    @pytest.mark.parametrize("columns", [58, 64, 69])
+    async def test_a_running_row_the_window_folds_keeps_its_percentage(
+        self, columns: int
+    ) -> None:
+        """On the first line, as a plain name's row does, its speed alone on
+        the next. Rich 13 folded it by its own count, a cell more, and the
+        percentage went with the speed (#182)."""
+        played = _Played(_Tmux(columns, 24))
+        names = [KSSA + "-a-long-name-for-the-row.bin", "k-a-long-name-for-the-row.bin"]
+        views = [
+            replace(_thumbs(457, 1023.9 * 1024, name), id=i)
+            for i, name in enumerate(names, 1)
+        ]
+        async with played.running(views):
+            lines = await played.until(lambda drawn: "Downloads: 2" in drawn)
+
+        assert lines[3].startswith("  #1    " + KSSA + "-a-long")
+        assert lines[3].endswith("… downloading #########-----------  45.7%")
+        assert lines[5] == lines[3].replace(KSSA, "k").replace("#1 ", "#2 ")
+        assert lines[4] == lines[6] == "1023.9 KB/s"
+        assert lines[7] == "Downloads: 2"
+
+    @pytest.mark.parametrize("letter", [KSSA, SHRI, KSSA + "्" + ZWJ + "म"])
+    def test_a_text_is_folded_by_its_cells(self, letter: str) -> None:
+        """2 words of 3 letters to a line of 7 cells, each letter whole and in
+        its style (#182)."""
+        word = letter * 3
+        content = Text.from_markup(f"[bold]{word}[/] [red]{word}[/] [bold]{word}[/]")
+
+        def drawn(style: str, text: str) -> str:
+            """``text`` with what a ZWJ joins to it, carried in its class."""
+            carried = re.search("class:emoji-joined-([0-9a-f-]+)", style)
+            codes = carried[1].split("-") if carried else []
+            return text + "".join(chr(int(code, 16)) for code in codes)
+
+        lines = _lines(Console(), content, 7)
+        shown = ["".join(drawn(*part) for part in line).rstrip() for line in lines]
+        styled = {
+            name: "".join(
+                drawn(style, text)
+                for line in lines
+                for style, text in line
+                if style.split(" ")[0] == name
+            )
+            for name in ("bold", "red")
+        }
+
+        assert shown == [f"{word} {word}", word]
+        assert styled == {"bold": word * 2, "red": word}
+
     async def test_the_input_line_shows_them(self) -> None:
         """Typed, then Home and End: the cursor goes back to the text's end."""
         typed = "info " + KSSA + "-" + SHRI + "-" + CHILLU + "-end"

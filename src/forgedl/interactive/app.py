@@ -175,16 +175,17 @@ def _lines(console: Console, content: Text, width: int) -> list[StyleAndTextTupl
     (:func:`_marked`), so a line a word was folded in a flag of shows its run
     of flags as the text pairs it. An emoji of 1 cell with a skin tone, as
     ☝🏽, or with VS16, as ❤️, takes 2 cells, as tmux 3.4 draws it
-    (:func:`_widened`, :func:`_padded`)."""
-    content = _marked(_widened_text(content))
-    text = content.plain
-    if "\n" not in text and _cell_len(text) <= width:
-        # Rich 13 counts क्‍ष as 2 cells (_cell_len): a row that fills the window
-        # is still one line.
-        layout = max(width, cell_len(text))
-    else:
-        layout = width
-    lines = list(split_lines(_text_to_fragments(console, content, layout)))
+    (:func:`_widened`, :func:`_padded`); a letter a ZWJ joins on after a
+    virama, as in क्‍ष, takes none, also with Rich 13 (:func:`_stood_in`)."""
+    content, joiners = _stood_in(_marked(_widened_text(content)))
+    fragments = _text_to_fragments(console, content, width)
+    if joiners:
+        chars = iter(joiners)
+        fragments = [
+            (style, re.sub(_ZWJ, lambda _: next(chars), text))
+            for style, text in fragments
+        ]
+    lines = list(split_lines(fragments))
     # Rich ends the text with a newline, after which no text is shown.
     if lines and not fragment_list_to_text(lines[-1]):
         lines.pop()
@@ -427,14 +428,44 @@ def _cell_len(text: str) -> int:
         return cells
     unjoined = _UNJOINED.findall(text)
     cells += sum(cell_len(char) - cell_len(_ZWJ + char) for char in unjoined)
-    cells -= sum(
-        cell_len(found[0])
+    cells -= sum(cell_len(text[i]) for i in _overcounted(text))
+    marks = [char for char in text if _spacing(char)]
+    return cells + sum(max(0, _spacing(char) - cell_len(char)) for char in marks)
+
+
+def _overcounted(text: str) -> list[int]:
+    """The places in ``text`` of each character a ZWJ joins on after a virama,
+    as the ष of क्‍ष, that Rich counts cells for: Rich 13 does, Rich 15 does
+    not, as tmux 3.4 draws it in the cell before (#180)."""
+    return [
+        found.start(1)
         for found in _JOINED_ON.finditer(text)
         if unicodedata.combining(text[found.start() - 1]) == _VIRAMA
         and not _spacing(found[1])
+        and cell_len(found[0])
+    ]
+
+
+def _stood_in(content: Text) -> tuple[Text, str]:
+    """``content`` for Rich to lay out, with a ZWJ, which every Rich counts as
+    no cell, in the place of each character it counts and the screen does not
+    (:func:`_overcounted`), so Rich folds a line where the cells it is drawn
+    in end (#182); and what each ZWJ of the text laid out stands for, in
+    order: such a character, or the ZWJ itself. With none, ``content`` as it
+    is and no text."""
+    text = content.plain
+    places = _overcounted(text)
+    if not places:
+        return content, ""
+    chars = list(text)
+    for i in places:
+        chars[i] = _ZWJ
+    laid = content.blank_copy("".join(chars))
+    laid.spans = list(content.spans)
+    joiners = "".join(
+        char for char, shown in zip(text, chars, strict=True) if shown == _ZWJ
     )
-    marks = [char for char in text if _spacing(char)]
-    return cells + sum(max(0, _spacing(char) - cell_len(char)) for char in marks)
+    return laid, joiners
 
 
 def _widened_text(content: Text) -> Text:

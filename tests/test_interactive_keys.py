@@ -682,6 +682,23 @@ class TestTheOutputArea:
 
             assert lines[-2] == "  Verification: Not performed"
 
+    async def test_a_paste_opens_the_command_line(self) -> None:
+        """As at the list; it was dropped with no sign (#182). Enter runs it
+        and gives the keyboard back to the list."""
+        url = "http://127.0.0.1:9/a.bin"
+        async with running() as app:
+            await app.keys(TAB)
+            await app.keys("\x1b[200~" + url + "\n\x1b[201~")
+            lines = app.lines()
+            requests = list(app.service.requests)
+            await app.keys("\r")
+            await app.drawn(lambda lines: "Added 1 download(s)." in lines)
+
+            assert lines[-2:] == ["download " + url, COMMAND_BAR]
+            assert requests == []
+            assert app.service.requests == [("ADD_DOWNLOAD", url)]
+            assert app.dashboard._keys == "list"
+
 
 # ---------------------------------------------------------------------------
 # Criterion 5: the key bar, ? and q

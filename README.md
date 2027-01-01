@@ -116,6 +116,7 @@ In the Output area:
 Up/Down, k/j          Scroll back or on by a line
 PageUp/PageDown       Scroll back or on by a page
 Home/End              Go to the first or the newest line
+Paste a URL           Open the command line with "download " and the URL, as in the list
 Tab, Esc              Back to the list
 ```
 

@@ -991,10 +991,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   still a count or a Meta key; the app's `ttimeoutlen` and `timeoutlen` are 0.05 s
   and 0.5 s (prompt_toolkit's are 0.5 s and 1 s), so a lone Esc acts in about half a
   second. The Output area's keys scroll it (`_output_back`, lines back from its
-  newest; a new answer goes back to the newest), and Tab or Esc gives the keyboard
-  back to the list. Ctrl+L and Ctrl+C work anywhere. The selected download is kept
-  by its id, so a download added or gone takes no selection from it, and by its
-  place, for when it is gone; the newest is selected when the app opens. The key
+  newest; a new answer goes back to the newest), a paste opens the command line as at
+  the list (#182), and Tab or Esc gives the keyboard back to the list. Ctrl+L and
+  Ctrl+C work anywhere. The selected download is kept by its id, so a download added
+  or gone takes no selection from it, and by its place, for when it is gone; the newest is selected when the app opens. The key
   bar (`_key_bar`) names each key and what it does, in bold, two spaces between
   them; in a window too narrow for all of the list's keys (under 113 columns), those
   of the lowest rank go first: Tab, `v`, `:`, `a` and on, `?` and `q` last. The

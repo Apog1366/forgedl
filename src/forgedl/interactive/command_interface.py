@@ -244,6 +244,35 @@ def is_file_input(text: str) -> bool:
     return bool(folder) and Path(folder).is_dir()
 
 
+def _typed_alone(raw: str) -> ParsedCommand | None:
+    """The download that ``raw``, a line with no command, stands for: a URL,
+    or the path of a file of URLs (:func:`is_file_input`); None for any other
+    text.
+
+    The path may have spaces out of quotes: it is one argument. Its quotes
+    are read as ``download`` reads them (:func:`_words`), wherever they open,
+    so ``~/'my urls.txt'`` is ``~/my urls.txt``, and one never closed is the
+    download's ``open_quote`` (#182). Text that names a file as it is typed is
+    that file, its quotes part of its name. A URL of another scheme goes to
+    the service, which refuses it, saying it takes only HTTP and HTTPS.
+    """
+    as_typed = ParsedCommand(raw=raw, command="download", args=[raw])
+    if _URL_SCHEME.match(raw) or Path(os.path.expanduser(raw)).is_file():
+        return as_typed
+    try:
+        words = _words(raw)
+    except _OpenQuote as exc:
+        quote = str(exc)
+        if raw[0] in "'\"" or is_file_input(raw.replace(quote, "")):
+            return ParsedCommand(
+                raw=raw, command="download", args=[], open_quote=quote
+            )
+        return None
+    if len(words) == 1 and (is_file_input(words[0]) or _URL_SCHEME.match(words[0])):
+        return ParsedCommand(raw=raw, command="download", args=words)
+    return as_typed if is_file_input(raw) else None
+
+
 def _longest_common_prefix(matches: list[str]) -> str:
     if not matches:
         return ""
@@ -361,19 +390,11 @@ class CommandInterface:
         parts = raw.split(None, 1)
         cmd = parts[0].lower()
         cmd = ALIASES.get(cmd, cmd)
-        if cmd not in COMMANDS and (is_file_input(raw) or _URL_SCHEME.match(raw)):
-            # No command: the path of a file of URLs, typed alone (a path
-            # with spaces in it is one argument), or a URL of another scheme,
-            # which the service refuses, saying it takes only HTTP and HTTPS.
-            return ParsedCommand(raw=raw, command="download", args=[raw])
+        if cmd not in COMMANDS:
+            alone = _typed_alone(raw)
+            if alone is not None:
+                return alone
         try:
-            if cmd not in COMMANDS and raw[0] in "'\"":
-                # A URL or the path of a file of URLs, typed alone in quotes.
-                words = _words(raw)
-                if len(words) == 1 and (
-                    is_file_input(words[0]) or _URL_SCHEME.match(words[0])
-                ):
-                    return ParsedCommand(raw=raw, command="download", args=words)
             args = _words(parts[1]) if len(parts) > 1 else []
         except _OpenQuote as exc:
             return ParsedCommand(raw=raw, command=cmd, args=[], open_quote=str(exc))

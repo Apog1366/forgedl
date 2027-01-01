@@ -961,7 +961,10 @@ loop, prompt_toolkit's, and starts no thread beside it:
   where a word starts, after a `/` or right after another such part, and never in a
   word that starts as a URL, so an apostrophe in a name or a pasted URL is text; a
   backslash is text too. A quote never closed is an error (`open_quote`), and nothing
-  is sent.
+  is sent. `_typed_alone` reads a line with no command by the same rule, so
+  `~/'my urls.txt'` is `~/my urls.txt` and `'urls.txt` has a quote never closed; text
+  that names a file as it is typed, quotes and all, is that file, and a path with
+  spaces out of quotes is one argument (#182).
   Up and Down in the command line put a command from the history in it with
   `set_text`, the cursor at its end (#117). It never writes to the terminal.
 - `InteractiveDashboard` (`app.py`) is the terminal's one owner: one full-screen
@@ -1168,9 +1171,11 @@ loop, prompt_toolkit's, and starts no thread beside it:
   Rich counts alike), so the row of `ന്‍x-malayalam.bin` lines up.
   Rich 13 counts the letter joined after a virama too, so क्‍ष took 2 cells there and
   tmux 3.4 left the second blank, `क्‍ष -hindi.bin` (#180). `_cell_len` leaves out the
-  cells of such a letter (`_JOINED_ON`), so क्‍ष takes 1 with every Rich, and `_lines`
-  lets Rich lay out a line that fits the window by `_cell_len` as wide as Rich counts
-  it, so a row that fills the window is not folded.
+  cells of such a letter (`_overcounted`), so क्‍ष takes 1 with every Rich. `_lines`
+  has Rich lay the text out with a ZWJ, no cell to every Rich, in the letter's place
+  (`_stood_in`) and then puts the letter back, so a row that fills the window is not
+  folded, and one wider than it is folded where a plain name's row is: at 58 to 69
+  columns Rich 13 put a running row's percentage on the next line (#182).
   A spacing mark, as the vowel signs ा ि ी (Hindi) and ා (Sinhala), is 1 cell to the
   C library and tmux 3.4, none to Rich 15 and prompt_toolkit; Rich 13 counts it as
   the C library does. So नाम was 3 cells to tmux 3.4 and 2 to the app: at 80x24 the

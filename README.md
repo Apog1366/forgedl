@@ -158,7 +158,8 @@ says which. `-i FILE` takes no URL beside it: `download -i FILE URL` adds nothin
 says to give one or the other, as `forgedl download` does.
 
 A name or path with spaces goes in quotes, single or double, as in the shell:
-`download -o 'my file.bin' URL` saves `my file.bin`. A quote never closed adds
+`download -o 'my file.bin' URL` saves `my file.bin`. The path of a file
+of URLs typed alone takes them too: `~/'my urls.txt'` adds its URLs. A quote never closed adds
 nothing and says so. An apostrophe inside a word (`it's.bin`) or in a URL needs no
 quotes, and a backslash is a character like any other.
 

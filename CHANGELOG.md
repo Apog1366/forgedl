@@ -787,6 +787,16 @@ is made.
   joiner joins after a virama. In tmux 3.4 a download saved as `क्‍ष-hindi.bin` read
   `क्‍ष -hindi.bin` in its row, its name column one cell wider, as Rich 13 counts the
   joined letter as a cell of its own (#180).
+- The path of a file of URLs typed alone in the interactive app may have its quotes
+  open after its start, as `~/'my urls.txt'` or `./'sub dir'/'my urls.txt'`: it adds
+  the file's URLs, as `download ~/'my urls.txt'` does. It said `Error reading URL
+  file`, the quotes kept in the path. A quote never closed in a path or URL typed
+  alone, as `'urls.txt`, now says `No closing '`, not `Error reading URL file` or
+  `Unknown command` (#182).
+- With Rich 13, in a window of 58 to 69 columns, the interactive app keeps the
+  percentage of a running download named with a letter a zero-width joiner joins, as
+  `क्‍ष-hindi.bin`, on its row's first line, as any other name's. It went on the next
+  line, with the speed (#182).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

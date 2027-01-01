@@ -2065,6 +2065,7 @@ _KEY_SECTIONS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("Up/Down, k/j", "Scroll back or on by a line"),
             ("PageUp/PageDown", "Scroll back or on by a page"),
             ("Home/End", "Go to the first or the newest line"),
+            ("Paste a URL", "Open the command line with download and the URL"),
             ("Tab, Esc", "Back to the list"),
         ),
     ),
@@ -2276,7 +2277,9 @@ class InteractiveDashboard:
         def _(event):
             self._open_command_line("")
 
-        @kb.add(Keys.BracketedPaste, filter=listing)
+        # A paste opens it from the Output area too, where it was dropped with
+        # no sign (#182).
+        @kb.add(Keys.BracketedPaste, filter=listing | reading)
         def _(event):
             self._open_command_line(_pasted(event.data))
 

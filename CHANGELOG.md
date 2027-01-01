@@ -797,6 +797,9 @@ is made.
   percentage of a running download named with a letter a zero-width joiner joins, as
   `क्‍ष-hindi.bin`, on its row's first line, as any other name's. It went on the next
   line, with the speed (#182).
+- A URL pasted in the interactive app while the Output area has the keyboard opens the
+  command line with `download ` and the URL, as at the list. The paste was dropped
+  with no sign (#182).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

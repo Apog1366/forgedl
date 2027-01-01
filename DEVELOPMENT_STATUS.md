@@ -226,9 +226,10 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   opens the command line with `download ` typed, `:` opens it empty and a pasted URL
   opens it with `download ` and the URL; Enter runs the command and Esc goes back to
   the list, and the command line is on the screen only while it is open. Tab moves to
-  the Output area, which scrolls back through the last 60 answers. A key bar on the
-  bottom line names the keys of what has the keyboard, `?` lists every key, and `q`
-  leaves the app while the service goes on downloading. No colour is new.
+  the Output area, which scrolls back through the last 60 answers; a URL pasted there
+  opens the command line too (#182). A key bar on the bottom line names the keys of
+  what has the keyboard, `?` lists every key, and `q` leaves the app while the
+  service goes on downloading. No colour is new.
 - A line wider than the terminal goes on to the next one, none is cut: at 80
   columns, `verify`'s SHA-256 and a long Destination in `info` show whole (#141).
   Where it goes on between a flag's two regional indicators, the flags after them

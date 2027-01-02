@@ -955,7 +955,8 @@ loop, prompt_toolkit's, and starts no thread beside it:
   a path given as its argument. A URL is never a path: one of another scheme
   (`ftp://`), typed alone or given to `download`, and one with no scheme
   (`example.com/file.bin`) given to `download` go to the service, which refuses all
-  but HTTP and HTTPS and says so (#141).
+  but HTTP and HTTPS and says so (#141). Text too long for a file's name (over 255
+  bytes) names no file (#185).
   `_words` splits a command's arguments at the spaces, a part in quotes kept whole
   without them, as the CLI gets it from the shell (#180). A quote opens a part only
   where a word starts, after a `/` or right after another such part, and never in a

@@ -269,7 +269,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   the URLs' file names (#53), in the folder the app runs in (#37).
 - The path of a file of URLs, typed alone or given to `download`, adds a download of
   each URL in it, as `download -i FILE` does (#124). A URL of another scheme, or with
-  no scheme, is not read as a path: the service's refusal is shown (#141).
+  no scheme, is not read as a path: the service's refusal is shown (#141). Text too
+  long for a file's name names no file, and a path that long says so (#185).
 - Its `download -i` or `download -o` with nothing after it, and an option `download`
   does not take (`download -x URL`), add nothing and name the option (#157).
   `download -i FILE URL` adds nothing and says to give a URL or `-i FILE`, not both,

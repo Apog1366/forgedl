@@ -2277,10 +2277,12 @@ class InteractiveDashboard:
         def _(event):
             self._open_command_line("")
 
-        # A paste opens it from the Output area too, where it was dropped with
-        # no sign (#182).
-        @kb.add(Keys.BracketedPaste, filter=listing | reading)
+        # A paste opens it from the Output area too (#182), and from c's
+        # question, which it answers no (#185): at both it was dropped with no
+        # sign.
+        @kb.add(Keys.BracketedPaste, filter=listing | reading | asking)
         def _(event):
+            self._cancelling = None
             self._open_command_line(_pasted(event.data))
 
         @kb.add("tab", filter=listing)
@@ -2295,7 +2297,8 @@ class InteractiveDashboard:
         def _(event):
             self._request_exit(event)
 
-        # c's question: y cancels the download, any other key does not.
+        # c's question: y cancels the download, any other key does not, nor
+        # does a paste (above).
         @kb.add("y", filter=asking)
         @kb.add("Y", filter=asking)
         def _(event):

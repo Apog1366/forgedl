@@ -227,7 +227,8 @@ request of [smm13344331/forgedl], and one of Apog1366/forgedl is written
   opens it with `download ` and the URL; Enter runs the command and Esc goes back to
   the list, and the command line is on the screen only while it is open. Tab moves to
   the Output area, which scrolls back through the last 60 answers; a URL pasted there
-  opens the command line too (#182). A key bar on the bottom line names the keys of
+  opens the command line too (#182), and so does one pasted at `c`'s question, which
+  it answers no (#185). A key bar on the bottom line names the keys of
   what has the keyboard, `?` lists every key, and `q` leaves the app while the
   service goes on downloading. No colour is new.
 - A line wider than the terminal goes on to the next one, none is cut: at 80

@@ -93,7 +93,8 @@ i                     Show the selected download's details in the Output area
 a                     Open the command line with "download " typed
 :                     Open the command line
 Paste a URL           Open the command line with "download " and the URL (one URL a
-                      line pasted is a download of each)
+                      line pasted is a download of each); at c's question too, which
+                      it answers no
 Tab                   Move to the Output area
 ?                     List every key
 q                     Leave the app; the service goes on downloading

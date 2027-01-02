@@ -805,6 +805,9 @@ is made.
   file` and why. Before Python 3.14 it printed a traceback over the app (`OSError:
   File name too long`) and waited for Enter. `download` and the same text says
   `Invalid URL`, as the CLI does, not `Executor error` (#185).
+- A URL pasted in the interactive app while the key bar asks `Cancel download #N?`
+  answers no and opens the command line with `download ` and the URL, as at the list.
+  The question closed and the paste was dropped with no sign (#185).
 
 [smm13344331/forgedl]: https://github.com/smm13344331/forgedl
 [Unreleased]: https://github.com/Apog1366/forgedl/compare/93e4ca3...HEAD

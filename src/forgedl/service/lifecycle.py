@@ -7,17 +7,17 @@ This module handles:
 - Graceful shutdown
 """
 
-import json
+import hashlib
 import os
-import signal
-import socket
-import struct
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional, Tuple
+
+from .client import IPCClient, socket_accepts
 
 # fcntl is Unix-specific
 try:
@@ -26,33 +26,191 @@ try:
 except ImportError:
     FLOCK_AVAILABLE = False
 
-# IPC types
-IPC_TYPE_REQUEST = 1
-IPC_TYPE_RESPONSE = 2
-IPC_TYPE_EVENT = 3
-FRAME_HEADER_SIZE = 8  # 4 bytes length + 4 bytes type
-
 
 # Database lock types used to track which lock the object currently holds.
 _SHARED = "shared"
 _EXCLUSIVE = "exclusive"
 
+# sun_path in struct sockaddr_un holds 108 bytes on Linux (104 on macOS and the
+# BSDs); a socket path must fit in it with its terminating NUL byte.
+UNIX_SOCKET_PATH_LIMIT = (
+    104 if sys.platform == "darwin" or "bsd" in sys.platform else 108
+)
+
+# The service logs its own start error to standard error on a line that starts
+# with this (forgedl.logs.StartOutputFormatter); the launcher reads it back
+# from the service's standard error, in the runtime folder's service.log, when
+# a start fails.
+SERVICE_ERROR_PREFIX = "[Service] Error:"
+
+# How much of the service's log a failed start reads back.
+_START_LOG_READ_LIMIT = 64 * 1024
+
+# The service's exit code when another service holds the singleton lock. The
+# launcher that started it then waits for that service to answer (#125):
+# commands started together while no service runs each start one, and only
+# one of those can take the lock.
+ALREADY_RUNNING_EXIT_CODE = 3
+
+# How long a start waits for the new service to answer before it kills it:
+# ``service start``'s default ``--timeout``, and the wait of the start that
+# ``download`` and the dashboard make when no service runs. On a busy machine a
+# start takes seconds (up to 4.8 s at a load of 16 to 19 on 20 CPUs, #135), so
+# this is about twice that.
+START_TIMEOUT = 10.0
+# How long a stop gives the running downloads to finish before the service
+# pauses the rest and exits: ``service stop``'s default ``--timeout``.
+SHUTDOWN_TIMEOUT = 5.0
+# How long a client waits for the answer to ``SHUTDOWN``: the service answers
+# at once, then stops.
+SHUTDOWN_REPLY_TIMEOUT = 5.0
+
+
+def socket_path_fits(path: Path) -> bool:
+    """Return True if a Unix socket can be bound at path (it is short enough)."""
+    return len(os.fsencode(path)) < UNIX_SOCKET_PATH_LIMIT
+
+
+def socket_fallback_bases() -> list[Path]:
+    """Folders the short fallback socket folder may be made in, in order.
+
+    The system temporary folder comes first, so the service and every client
+    find the same folder whatever their TMPDIR; TMPDIR's folder is the second
+    choice.
+    """
+    bases: list[Path] = []
+    for base in ("/tmp", tempfile.gettempdir()):
+        path = Path(base)
+        if path not in bases:
+            bases.append(path)
+    return bases
+
+
+def private_dir_problem(folder: Path, uid: int) -> str | None:
+    """Make folder a private 0700 folder owned by uid, or say why it cannot be.
+
+    The folder is created if it is missing. An existing one must be a real
+    folder (not a link) owned by uid; its mode is set to 0700 if it is not.
+
+    Returns:
+        None when the folder is usable, otherwise the reason it is not.
+    """
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        return f"{folder} cannot be created ({e.strerror})"
+
+    try:
+        info = os.lstat(folder)
+    except OSError as e:
+        return f"{folder} cannot be read ({e.strerror})"
+    if not stat.S_ISDIR(info.st_mode):
+        return f"{folder} is not a folder"
+    if info.st_uid != uid:
+        return f"{folder} is owned by user id {info.st_uid}, not {uid}"
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        try:
+            os.chmod(folder, 0o700)
+        except OSError as e:
+            return f"{folder} cannot be made private ({e.strerror})"
+    return None
+
+
+def resolve_socket_path(
+    runtime_dir: Path, socket_name: str
+) -> tuple[Path, str | None]:
+    """Return the IPC socket's path for a runtime folder.
+
+    The socket lives in the runtime folder when its path fits the Unix limit.
+    When it would not, it moves to a short fallback folder, ``forgedl-<uid>``
+    (0700, owned by the user) under the system temporary folder, named for a
+    hash of the runtime folder's real path: the service and every client of
+    the same runtime folder find the same path there, and services of
+    different runtime folders do not meet.
+
+    Returns:
+        (socket path, error). error is None when the socket can be bound;
+        otherwise it names the path that is too long, the limit and why no
+        fallback folder can be used, and the path returned is the runtime
+        folder's own.
+    """
+    socket_path = runtime_dir / socket_name
+    if socket_path_fits(socket_path):
+        return socket_path, None
+
+    digest = hashlib.sha256(
+        os.fsencode(os.path.realpath(runtime_dir))
+    ).hexdigest()[:16]
+    uid = os.getuid()
+    problems = []
+    for base in socket_fallback_bases():
+        folder = base / f"forgedl-{uid}"
+        short_socket = folder / f"{digest}.sock"
+        if not socket_path_fits(short_socket):
+            problems.append(f"{short_socket} is too long as well")
+            continue
+        problem = private_dir_problem(folder, uid)
+        if problem is not None:
+            problems.append(problem)
+            continue
+        return short_socket, None
+
+    error = (
+        f"The socket path {socket_path} is {len(os.fsencode(socket_path))} bytes, "
+        f"and a Unix socket path must be shorter than {UNIX_SOCKET_PATH_LIMIT} "
+        f"bytes. No short fallback folder can be used: {'; '.join(problems)}."
+    )
+    return socket_path, error
+
+
+def read_start_error(
+    log_path: Path, offset: int = 0, last_line: bool = True
+) -> str | None:
+    """Return the service's own start error from its log.
+
+    Only what was written after ``offset`` (the log's size when the start
+    began) is read. The cause is, in order: the service's last
+    ``[Service] Error:`` line, the last line of a traceback, or, when
+    ``last_line`` is True, the log's last line.
+    """
+    try:
+        with open(log_path, "rb") as log:
+            log.seek(offset)
+            text = log.read(_START_LOG_READ_LIMIT).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    for line in reversed(lines):
+        if line.startswith(SERVICE_ERROR_PREFIX):
+            cause = line[len(SERVICE_ERROR_PREFIX):].strip()
+            if cause:
+                return cause
+    tracebacks = [i for i, line in enumerate(lines) if line.startswith("Traceback ")]
+    if tracebacks:
+        # The exception's own line is the first unindented line after the
+        # last traceback's frames.
+        for line in lines[tracebacks[-1] + 1:]:
+            if not line[0].isspace():
+                return line.strip()
+    if last_line and lines:
+        return lines[-1].strip()
+    return None
+
 
 class ServiceLifecycle:
     """Manages service singleton lock and lifecycle."""
 
-    # Registry of live instances so cleanup helpers can reach them.
-    _instances: "set[ServiceLifecycle]" = set()
-
     SERVICE_LOCK_NAME = "forgedl-service.lock"
     SOCKET_NAME = "forgedl.sock"
-    TELEMETRY_SOCKET_NAME = "forgedl-telemetry.sock"
     PID_FILE_NAME = "forgedl.pid"
 
     # Database lock file name (shared for CLI reads, exclusive for flush/recovery)
     DB_LOCK_NAME = "forgedl-db.lock"
 
-    def __init__(self, runtime_dir: Optional[str] = None) -> None:
+    def __init__(self, runtime_dir: str | None = None) -> None:
         """Initialize lifecycle manager.
 
         Args:
@@ -67,39 +225,23 @@ class ServiceLifecycle:
             self.runtime_dir = Path(runtime_dir)
 
         self.lock_path = self.runtime_dir / self.SERVICE_LOCK_NAME
-        self.socket_path = self.runtime_dir / self.SOCKET_NAME
+        # The socket is in the runtime folder unless its path is too long for
+        # a Unix socket; see resolve_socket_path. socket_path_error says why
+        # the service cannot start when no short path can be used.
+        self.socket_path, self.socket_path_error = resolve_socket_path(
+            self.runtime_dir, self.SOCKET_NAME
+        )
         self.pid_path = self.runtime_dir / self.PID_FILE_NAME
         self.db_lock_path = self.runtime_dir / self.DB_LOCK_NAME
 
-        self._lock_fd: Optional[int] = None
-        self._db_lock_fd: Optional[int] = None
-        self._db_lock_type: Optional[str] = None
+        self._lock_fd: int | None = None
+        self._db_lock_fd: int | None = None
+        self._db_lock_type: str | None = None
         self._running = False
-        # Track detached service process for test cleanup.
-        # start_detached_service() creates a subprocess with start_new_session=True
-        # and normally discards the Popen handle. This attribute lets tests reliably
-        # terminate the process after the test finishes.
-        self._detached_proc: Optional[subprocess.Popen] = None
-        # Register this instance so global cleanup can reach it.
-        ServiceLifecycle._instances.add(self)
-
-    @classmethod
-    def cleanup_all(cls) -> None:
-        """Terminate any tracked detached service processes.
-
-        Safe to call repeatedly; each instance's ``terminate_service``
-        is idempotent (a ``None`` handle is a no-op).
-        """
-        for lifecycle in list(cls._instances):
-            lifecycle.terminate_service(timeout=5.0)
 
     def get_socket_path(self) -> Path:
         """Return the socket path."""
         return self.socket_path
-
-    def get_telemetry_socket_path(self) -> Path:
-        """Return the telemetry socket path."""
-        return self.runtime_dir / self.TELEMETRY_SOCKET_NAME
 
     def get_pid_path(self) -> Path:
         """Return the PID file path."""
@@ -113,7 +255,7 @@ class ServiceLifecycle:
         """Check if this process holds the singleton lock."""
         return self._lock_fd is not None
 
-    def get_lock_fd(self) -> Optional[int]:
+    def get_lock_fd(self) -> int | None:
         """Return the lock file descriptor."""
         return self._lock_fd
 
@@ -130,18 +272,45 @@ class ServiceLifecycle:
         Returns:
             True if socket exists and accepts connections, False otherwise.
         """
-        if not self.socket_path.exists():
-            return False
+        return socket_accepts(self.socket_path, timeout=0.5)
 
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(0.5)
-        try:
-            sock.connect(str(self.socket_path))
-            sock.close()
-            return True
-        except (ConnectionRefusedError, OSError, FileNotFoundError):
-            sock.close()
+    def service_holds_lock(self) -> bool:
+        """Whether a service holds the singleton lock.
+
+        A service holds it from its start until just before it exits, also
+        while it pauses its downloads with its loop busy, or while it is
+        stopped (SIGSTOP). A shared lock is tried and let go at once: the
+        service's own lock refuses it.
+        """
+        if not FLOCK_AVAILABLE:
             return False
+        try:
+            fd = os.open(str(self.lock_path), os.O_RDONLY)
+        except OSError:
+            return False  # no service has started here
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        finally:
+            os.close(fd)
+
+    def is_service_alive(self) -> bool:
+        """Whether a service is still there: it holds the singleton lock, or
+        something listens on its socket.
+
+        A stop waits on this, not on :meth:`is_service_running`: a service
+        that accepts nothing for a while leaves each poll's connection in its
+        socket's backlog, and once that is full a connect times out as if the
+        service were gone. A service also closes its socket a moment before
+        it lets its lock go, and a new one cannot start until it has.
+        """
+        return self.service_holds_lock() or self.is_service_running()
 
     def acquire_singleton_lock(self) -> bool:
         """Try to acquire the singleton lock non-blocking.
@@ -328,7 +497,7 @@ class ServiceLifecycle:
         """Check if this process holds a database lock."""
         return self._db_lock_fd is not None
 
-    def get_database_lock_type(self) -> Optional[str]:
+    def get_database_lock_type(self) -> str | None:
         """Return which database lock this object holds, if any."""
         return self._db_lock_type
 
@@ -406,14 +575,8 @@ class ServiceLifecycle:
             return False
 
         # Check if there's an active listener
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(0.5)
-        try:
-            sock.connect(str(self.socket_path))
-            sock.close()
+        if socket_accepts(self.socket_path, timeout=0.5):
             return False  # Active service, don't touch
-        except (ConnectionRefusedError, OSError, FileNotFoundError):
-            sock.close()
 
         # Socket exists but no listener - remove it
         try:
@@ -443,25 +606,12 @@ class ServiceLifecycle:
         except OSError:
             pass
 
-    def _read_exact(self, sock: socket.socket, size: int, timeout: float = 5.0) -> Optional[bytes]:
-        """Read exactly 'size' bytes from socket."""
-        data = b""
-        sock.settimeout(timeout)
-        while len(data) < size:
-            try:
-                chunk = sock.recv(size - len(data))
-                if not chunk:
-                    return None
-                data += chunk
-            except socket.timeout:
-                return None
-        return data
-
-    def send_shutdown(self, timeout: float = 5.0) -> bool:
+    def send_shutdown(self, timeout: float = SHUTDOWN_TIMEOUT) -> bool:
         """Send shutdown request to the service.
 
         Args:
-            timeout: Seconds to wait for shutdown.
+            timeout: Seconds the service waits for its running downloads to
+                finish; it then pauses the rest and exits.
 
         Returns:
             True if shutdown acknowledged, False otherwise.
@@ -473,8 +623,8 @@ class ServiceLifecycle:
         # and response validation
         success, response, error = self.send_ipc_request(
             "SHUTDOWN",
-            {"graceful": True},
-            timeout=timeout
+            {"graceful": True, "timeout": timeout},
+            timeout=SHUTDOWN_REPLY_TIMEOUT,
         )
 
         # A successful shutdown means the service accepted the request
@@ -492,85 +642,7 @@ class ServiceLifecycle:
 
         return False
 
-    def terminate_service(self, timeout: float = 5.0) -> bool:
-        """Gracefully shut down the detached service and verify termination.
-
-        Sends an IPC SHUTDOWN request, then waits for the underlying
-        subprocess to exit. If the process does not exit within ``timeout``,
-        it is force-terminated (SIGTERM, then SIGKILL). The method returns
-        ``True`` only if the process has been observed to exit.
-
-        This is intended for test teardown: it ensures that a
-        ``start_detached_service()``-created process does not survive as an
-        orphan after the test function finishes.
-
-        Args:
-            timeout: Maximum seconds to wait for the process to exit before
-                force-terminating it.
-
-        Returns:
-            ``True`` if the process terminated (either gracefully or after
-            forced termination), ``False`` if the process could not be
-            observed to exit (the handle is kept so a later call can retry).
-        """
-        proc = self._detached_proc
-        if proc is None:
-            # Already terminated (or was never started): nothing to do.
-            return True
-
-        deadline = time.monotonic() + timeout
-
-        # Step 1: ask the service to shut down gracefully via IPC.
-        # A successful IPC response means the service accepted the
-        # request, but does NOT mean the OS process has exited.
-        try:
-            self.send_shutdown(timeout=max(0.0, deadline - time.monotonic()))
-        except Exception:
-            pass
-
-        # Step 2: wait for the process to exit (bounded), polling in
-        # small slices; ``wait`` reaps the child once it exits.
-        exited = False
-        while time.monotonic() < deadline:
-            try:
-                proc.wait(timeout=min(0.2, max(0.0, deadline - time.monotonic())))
-                exited = True
-                break
-            except subprocess.TimeoutExpired:
-                if proc.poll() is not None:
-                    exited = True
-                    break
-
-        # Step 3: escalate only if the process is still alive.
-        # SIGTERM first, then SIGKILL; every wait is bounded.
-        if not exited and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-            escalate_deadline = min(deadline, time.monotonic() + 2.0)
-            while time.monotonic() < escalate_deadline:
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.1)
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=max(0.1, escalate_deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                pass
-
-        if proc.poll() is not None:
-            # Confirmed exit: drop the handle so later calls are no-ops.
-            self._detached_proc = None
-            return True
-        # Still alive: keep the handle so a later call can retry.
-        return False
-
-    def stop_service(self, timeout: float = 5.0) -> bool:
+    def stop_service(self, timeout: float = SHUTDOWN_TIMEOUT) -> bool:
         """Stop the service gracefully by sending SHUTDOWN request.
 
         NOTE: This client-side method only sends the shutdown request.
@@ -579,7 +651,8 @@ class ServiceLifecycle:
         or clean up runtime files.
 
         Args:
-            timeout: Seconds to wait for shutdown.
+            timeout: Seconds the service waits for its running downloads, as
+                for :meth:`send_shutdown`.
 
         Returns:
             True if shutdown request was acknowledged, False otherwise.
@@ -588,67 +661,81 @@ class ServiceLifecycle:
 
     def start_detached_service(
         self,
-        socket_timeout: float = 5.0
-    ) -> Tuple[bool, Optional[str]]:
+        socket_timeout: float = START_TIMEOUT,
+        log_level: str | None = None,
+    ) -> tuple[bool, str | None]:
         """Start the service as a detached subprocess.
 
         The launcher only starts the service - it does NOT remove any
         runtime files. Only the service process (with lock ownership)
         can clean up stale sockets.
 
+        A service that exits because another one holds the singleton lock
+        (:data:`ALREADY_RUNNING_EXIT_CODE`) is not a failure: another command
+        started that one at the same time, and the launcher waits, within
+        ``socket_timeout``, for it to answer.
+
         Args:
-            socket_timeout: Max seconds to wait for socket readiness.
+            socket_timeout: Max seconds to wait for socket readiness
+                (:data:`START_TIMEOUT` when not given).
+            log_level: The service's ``--log-level`` (``debug``, ``info``,
+                ``warning`` or ``error``); None for its default, ``info``.
 
         Returns:
-            Tuple of (success, error_message).
+            Tuple of (success, error_message). When the service exits, or
+            neither it nor the one holding the lock answers in time,
+            error_message carries the service's own start error
+            from its standard error (``service.log`` in the runtime folder;
+            the service's own log is in the state folder, see
+            :mod:`forgedl.logs`).
         """
+        # No socket path can be bound: say why instead of starting a service
+        # that would fail.
+        if self.socket_path_error:
+            return False, self.socket_path_error
+
         # Don't start if already running
         if self.is_service_running():
             return True, None
 
         # Check for stale socket - but DO NOT remove it
         # The service will clean up any stale socket after acquiring lock
-        if self.socket_path.exists():
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(0.5)
-            try:
-                sock.connect(str(self.socket_path))
-                sock.close()
-                return True, None  # Active service exists
-            except (ConnectionRefusedError, OSError):
-                sock.close()
-                # Socket exists but no listener - stale socket
-                # Will be cleaned up by the service after it acquires lock
+        if socket_accepts(self.socket_path, timeout=0.5):
+            return True, None  # Active service exists
+        # A socket with no listener is stale: the service cleans it up after
+        # it acquires the lock
 
         # Start detached process
         log_path = self.runtime_dir / "service.log"
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
 
+        # The log is appended to: what this start writes begins at its size now.
         try:
-            proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m", "forgedl.service",
-                    "--runtime-dir", str(self.runtime_dir),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=open(str(log_path), "a"),
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                close_fds=True,
-            )
-        except Exception as e:
+            log_offset = log_path.stat().st_size
+        except OSError:
+            log_offset = 0
+
+        command = [
+            sys.executable,
+            "-m", "forgedl.service",
+            "--runtime-dir", str(self.runtime_dir),
+        ]
+        if log_level is not None:
+            command += ["--log-level", log_level]
+
+        try:
+            with open(log_path, "ab") as log_file:
+                proc = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+        except (OSError, subprocess.SubprocessError) as e:
+            # The log could not be opened, or the interpreter not run.
             return False, f"Failed to start service: {e}"
-
-        # Check if the process has already exited before we store the handle.
-        # This handles the rare race where the process terminates immediately
-        # after Popen but before we record it.
-        if proc.poll() is not None:
-            self._detached_proc = None
-            return False, f"Service exited with code {proc.returncode}"
-
-        # Store the process handle for test-time cleanup.
-        self._detached_proc = proc
 
         # Wait for socket readiness
         start = time.monotonic()
@@ -656,33 +743,67 @@ class ServiceLifecycle:
             if self.is_service_running():
                 return True, None
 
-            # Check if process died during the wait
-            if self._detached_proc is not None and self._detached_proc.poll() is not None:
-                # Process exited unexpectedly; clean up the handle.
-                exit_code = self._detached_proc.returncode
-                self._detached_proc = None
-                return False, f"Service exited with code {exit_code}"
+            # A service that exited failed to start, unless it found another
+            # one holding the lock: that one answers once it is set up, and
+            # the wait goes on for it.
+            exited = proc.poll() is not None
+            if exited and proc.returncode != ALREADY_RUNNING_EXIT_CODE:
+                return False, self._exit_failure(proc, log_path, log_offset)
 
             time.sleep(0.05)
 
-        # Timeout - kill the process since it didn't start properly.
+        if proc.poll() is not None:
+            # It exited: with ALREADY_RUNNING_EXIT_CODE, the service that holds
+            # the lock did not answer in time.
+            return False, self._exit_failure(proc, log_path, log_offset)
+
+        # Timeout - kill the process
         try:
             proc.kill()
             proc.wait(timeout=2)
         except (ProcessLookupError, subprocess.TimeoutExpired):
             pass
 
-        # Clean up the process handle since we didn't start successfully.
-        self._detached_proc = None
+        return False, self._start_failure(
+            "Service failed to start within timeout",
+            log_path,
+            log_offset,
+            last_line=False,
+        )
 
-        return False, "Service failed to start within timeout"
+    @classmethod
+    def _exit_failure(
+        cls, proc: subprocess.Popen, log_path: Path, log_offset: int
+    ) -> str:
+        """Describe a start whose service exited: its code and its last word."""
+        return cls._start_failure(
+            f"Service exited with code {proc.returncode}",
+            log_path,
+            log_offset,
+            last_line=True,
+        )
+
+    @staticmethod
+    def _start_failure(
+        summary: str, log_path: Path, log_offset: int, last_line: bool
+    ) -> str:
+        """Describe a failed start with the service's own error from its log.
+
+        A service that exited said why on its last line, so that line is the
+        cause when there is no error line; a slow service's last line is not
+        an error, so a timeout names only an error line or a traceback.
+        """
+        cause = read_start_error(log_path, log_offset, last_line=last_line)
+        if cause:
+            return f"{summary}: {cause} (log: {log_path})"
+        return f"{summary} (log: {log_path})"
 
     def send_ipc_request(
         self,
         method: str,
         params: dict,
         timeout: float = 30.0
-    ) -> Tuple[bool, Optional[dict], Optional[str]]:
+    ) -> tuple[bool, dict | None, str | None]:
         """Send an IPC request and wait for response.
 
         Args:
@@ -691,87 +812,19 @@ class ServiceLifecycle:
             timeout: Request timeout in seconds.
 
         Returns:
-            Tuple of (success, response_dict, error_message).
+            Tuple of (success, response_dict, error_message). The response is
+            the reply's ``result``, unwrapped from ``{"id", "result", "error"}``.
         """
         if not self.is_service_running():
             return False, None, "Service not running"
 
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-
-        try:
-            sock.connect(str(self.socket_path))
-
-            # Read any pending INITIAL_SYNC event that arrives on connect
-            # The server sends INITIAL_SYNC immediately after a new connection
-            # This may arrive before we send our request
-            try:
-                header = self._read_exact(sock, FRAME_HEADER_SIZE, timeout=0.5)
-                if header:
-                    length = struct.unpack(">I", header[:4])[0]
-                    msg_type = struct.unpack("<I", header[4:8])[0]
-                    if msg_type == IPC_TYPE_EVENT:
-                        # Read and discard the event payload
-                        self._read_exact(sock, length, timeout=0.5)
-                        # Event received and discarded, client is ready for request
-            except Exception:
-                pass  # Ignore errors during event discard
-
-            request = {
-                "id": f"req-{int(time.time() * 1000)}",
-                "method": method,
-                "params": params
-            }
-            payload = json.dumps(request).encode("utf-8")
-
-            frame = (
-                struct.pack(">I", len(payload)) +
-                struct.pack("<I", IPC_TYPE_REQUEST) +
-                payload
-            )
-            sock.sendall(frame)
-
-            # Read response header
-            header = self._read_exact(sock, FRAME_HEADER_SIZE, timeout=timeout)
-            if not header:
-                return False, None, "Connection closed"
-
-            length = struct.unpack(">I", header[:4])[0]
-            msg_type = struct.unpack("<I", header[4:8])[0]
-
-            # Loop to discard any interleaved EVENT frames (like INITIAL_SYNC or
-            # progress events) until we get a RESPONSE.
-            # The service may push lifecycle events at any time.
-            while msg_type == IPC_TYPE_EVENT:
-                # Read and discard the event payload
-                event_payload = self._read_exact(sock, length, timeout=timeout)
-                if event_payload is None:
-                    return False, None, "Connection closed while reading event"
-                # Read the next frame header
-                header = self._read_exact(sock, FRAME_HEADER_SIZE, timeout=timeout)
-                if not header:
-                    return False, None, "Connection closed"
-                length = struct.unpack(">I", header[:4])[0]
-                msg_type = struct.unpack("<I", header[4:8])[0]
-
-            if msg_type != IPC_TYPE_RESPONSE:
-                return False, None, f"Unexpected message type: {msg_type}"
-
-            # Read payload
-            response_data = self._read_exact(sock, length, timeout=timeout)
-            if not response_data:
-                return False, None, "Connection closed"
-
-            response = json.loads(response_data.decode("utf-8"))
-            # Unwrap the IPC response structure: {"id": ..., "result": <data>, "error": ...}
-            # The IPC server wraps responses, so extract the actual result
-            if "result" in response:
-                return True, response["result"], None
-            return True, response, None
-
-        except json.JSONDecodeError as e:
-            return False, None, f"Invalid JSON response: {e}"
-        except (ConnectionRefusedError, OSError, socket.timeout):
-            return False, None, "Connection failed"
-        finally:
-            sock.close()
+        # One connection per request. The client's reader thread routes the
+        # reply by its id. The connection does not subscribe, so the service
+        # sends it no events.
+        with IPCClient(self.socket_path) as client:
+            if not client.connect(timeout=timeout):
+                return False, None, "Connection failed"
+            result, error = client.send_request(method, params, timeout=timeout)
+        if error is not None:
+            return False, None, error
+        return True, result, None

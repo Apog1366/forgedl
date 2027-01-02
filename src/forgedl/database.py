@@ -1,25 +1,23 @@
 """Database operations for Forge-DL."""
 
-import functools
+import logging
 import sqlite3
-import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .models import Chunk, ChunkStatus, Download, DownloadStatus
 
+logger = logging.getLogger(__name__)
 
-def _db_lock(func):
-    """Decorator: serialize access to the shared SQLite connection.
-
-    The connection is created with ``check_same_thread=False`` so it
-    can be used from executor threads; access must still be
-    serialized to remain safe.
-    """
-    @functools.wraps(func)
-    def wrapper(self, *args, **kwargs):
-        with self._lock:
-            return func(self, *args, **kwargs)
-    return wrapper
+# The statuses of a download that may still write its file: it holds its
+# destination, which no other download may then take (#41).
+HOLDING_STATUSES = (
+    DownloadStatus.PENDING,
+    DownloadStatus.DOWNLOADING,
+    DownloadStatus.VERIFYING,
+    DownloadStatus.PAUSED,
+)
 
 
 class DownloadDatabase:
@@ -27,13 +25,18 @@ class DownloadDatabase:
 
     SCHEMA_VERSION = 2
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self, db_path: Path, clock: Callable[[], float] | None = None
+    ) -> None:
+        """``clock``: the Unix time now, which a change of a download's status
+        writes as its ``updated_at`` (:meth:`update_download`); by default
+        ``time.time``."""
         self.db_path = Path(db_path)
+        self._clock = clock
         self.connection: sqlite3.Connection | None = None
-        # Serializes access to the shared SQLite connection (the
-        # connection is shared with executor threads via
-        # check_same_thread=False).
-        self._lock = threading.RLock()
+        # The over-full rows already logged, as (id, downloaded, total): each
+        # is logged once, not on every read that meets it.
+        self._capped: set[tuple[int, int, int]] = set()
 
     def connect(self) -> None:
         """Connect to the database and create tables."""
@@ -45,7 +48,6 @@ class DownloadDatabase:
         self.connection = sqlite3.connect(
             self.db_path,
             timeout=30.0,
-            check_same_thread=False,
         )
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA journal_mode=WAL")
@@ -63,6 +65,10 @@ class DownloadDatabase:
         if self.connection is None:
             raise RuntimeError("Database is not connected")
         return self.connection
+
+    def _now(self) -> int:
+        """The time now, in whole Unix seconds, as the records hold it."""
+        return int(self._clock() if self._clock is not None else time.time())
 
     def _migrate_schema(self) -> None:
         """Migrate database to current schema version."""
@@ -191,15 +197,38 @@ class DownloadDatabase:
             chunk.last_modified,
         )
 
-    @staticmethod
-    def _row_to_download(row: sqlite3.Row, chunks: list[Chunk] | None = None) -> Download:
-        """Convert a database row into a Download object."""
+    def _row_to_download(
+        self, row: sqlite3.Row, chunks: list[Chunk] | None = None
+    ) -> Download:
+        """Convert a database row into a Download object.
+
+        A row with more downloaded bytes than its total breaks the model's
+        rule, and loading it as it is fails every read that meets it: the
+        list, the stream's snapshot, flush. It is read with its downloaded
+        bytes capped at its total, with a warning logged once for it; the row
+        is put right the next time the download is written.
+        """
+        downloaded_bytes = row["downloaded_bytes"]
+        total_bytes = row["total_bytes"]
+        if total_bytes is not None and downloaded_bytes > total_bytes:
+            key = (row["id"], downloaded_bytes, total_bytes)
+            if key not in self._capped:
+                self._capped.add(key)
+                logger.warning(
+                    "Download %s: its record holds %s downloaded bytes, more "
+                    "than its total of %s; it is read with %s",
+                    row["id"],
+                    downloaded_bytes,
+                    total_bytes,
+                    total_bytes,
+                )
+            downloaded_bytes = total_bytes
         return Download(
             id=row["id"],
             url=row["url"],
             output_path=Path(row["output_path"]),
-            total_bytes=row["total_bytes"],
-            downloaded_bytes=row["downloaded_bytes"],
+            total_bytes=total_bytes,
+            downloaded_bytes=downloaded_bytes,
             status=DownloadStatus(row["status"]),
             error=row["error"],
             etag=row["etag"],
@@ -207,7 +236,8 @@ class DownloadDatabase:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             chunks=chunks if chunks is not None else [],
-            actual_size=row["actual_size"] if "actual_size" in row.keys() and row["actual_size"] else None,
+            # 0 is the size of a verified empty file, so it is kept (#77).
+            actual_size=row["actual_size"] if "actual_size" in row.keys() else None,
             verified_size=row["verified_size"] if "verified_size" in row.keys() and row["verified_size"] else None,
             sha256=row["sha256"] if "sha256" in row.keys() else None,
             expected_sha256=row["expected_sha256"] if "expected_sha256" in row.keys() else None,
@@ -215,7 +245,6 @@ class DownloadDatabase:
             verification_error=row["verification_error"] if "verification_error" in row.keys() else None,
         )
 
-    @_db_lock
     def add_download(self, download: Download) -> int:
         """Insert a new download record with its chunks atomically."""
         connection = self._get_connection()
@@ -277,7 +306,6 @@ class DownloadDatabase:
             connection.rollback()
             raise
 
-    @_db_lock
     def get_download(self, download_id: int) -> Download | None:
         """Retrieve a download by its ID with its chunks."""
         connection = self._get_connection()
@@ -300,7 +328,6 @@ class DownloadDatabase:
 
         return self._row_to_download(row, chunks)
 
-    @_db_lock
     def list_downloads(self) -> list[Download]:
         """List downloads, newest updates first, with chunks restored."""
         connection = self._get_connection()
@@ -339,7 +366,6 @@ class DownloadDatabase:
             for row in rows
         ]
 
-    @_db_lock
     def find_resumable_download(
         self,
         url: str,
@@ -376,15 +402,55 @@ class DownloadDatabase:
 
         return self.get_download(row["id"])
 
-    @_db_lock
+    def held_destinations(self) -> list[tuple[int, Path, DownloadStatus]]:
+        """The id, destination and status of each download that holds its
+        destination (:data:`HOLDING_STATUSES`), lowest id first."""
+        connection = self._get_connection()
+        placeholders = ",".join("?" * len(HOLDING_STATUSES))
+
+        rows = connection.execute(
+            f"""
+            SELECT id, output_path, status FROM downloads
+            WHERE status IN ({placeholders})
+            ORDER BY id
+            """,
+            [status.value for status in HOLDING_STATUSES],
+        ).fetchall()
+
+        return [
+            (row["id"], Path(row["output_path"]), DownloadStatus(row["status"]))
+            for row in rows
+        ]
+
     def update_download(self, download: Download) -> None:
-        """Update an existing download record and synchronize its chunks atomically."""
+        """Update an existing download record and synchronize its chunks atomically.
+
+        A save that changes the download's status writes the time now as its
+        ``updated_at``, whichever path saves it: the download's last change
+        (#176). Any other save writes the later of the record's time and
+        ``download``'s, so the time never goes back: a copy read before a
+        pause or a cancel holds the time before it. ``download`` takes the
+        time written.
+        """
         connection = self._get_connection()
 
         try:
             connection.execute("BEGIN TRANSACTION")
 
-            cursor = connection.execute(
+            saved = connection.execute(
+                "SELECT status, updated_at FROM downloads WHERE id = ?",
+                (download.id,),
+            ).fetchone()
+
+            if saved is None:
+                raise ValueError(f"Download ID {download.id} does not exist")
+
+            if saved["status"] != download.status.value:
+                updated_at = self._now()
+            else:
+                updated_at = max(saved["updated_at"], download.updated_at)
+
+            connection.execute(
                 """
                 UPDATE downloads
                 SET
@@ -416,7 +482,7 @@ class DownloadDatabase:
                     download.etag,
                     download.last_modified,
                     download.created_at,
-                    download.updated_at,
+                    updated_at,
                     download.actual_size,
                     download.verified_size,
                     download.sha256,
@@ -427,27 +493,19 @@ class DownloadDatabase:
                 ),
             )
 
-            if cursor.rowcount == 0:
-                raise ValueError(f"Download ID {download.id} does not exist")
+            # Delete existing chunks for this download
+            connection.execute(
+                "DELETE FROM chunks WHERE download_id = ?",
+                (download.id,),
+            )
 
-            # Upsert the chunks in the passed list. Chunk rows that are not
-            # part of this list are left untouched: they may carry live
-            # status updates written by chunk tasks via update_chunk,
-            # and deleting them here would revert concurrent chunk
-            # state (e.g. chunks that finished or were paused during a
-            # cancellation). Use replace_chunks() when the chunk plan
-            # itself must change.
+            # Insert new chunks
             for chunk in download.chunks:
                 if chunk.download_id != download.id:
                     raise ValueError(
                         f"Chunk download_id {chunk.download_id} does not match "
                         f"download id {download.id}"
                     )
-                # First delete existing chunk with same id
-                connection.execute(
-                    "DELETE FROM chunks WHERE download_id = ? AND id = ?",
-                    (download.id, chunk.id),
-                )
                 connection.execute(
                     """
                     INSERT INTO chunks (
@@ -464,7 +522,8 @@ class DownloadDatabase:
             connection.rollback()
             raise
 
-    @_db_lock
+        download.updated_at = updated_at
+
     def delete_downloads(self, download_ids: list[int]) -> int:
         """Delete downloads and their chunk records; return the count removed."""
         connection = self._get_connection()
@@ -491,7 +550,6 @@ class DownloadDatabase:
 
         return deleted
 
-    @_db_lock
     def compact(self) -> tuple[int, int]:
         """Flush the write-ahead log and shrink the file.
 
@@ -517,7 +575,6 @@ class DownloadDatabase:
 
         return before, on_disk_size()
 
-    @_db_lock
     def get_chunks(self, download_id: int) -> list[Chunk]:
         """Retrieve all chunks for a specific download."""
         connection = self._get_connection()
@@ -574,7 +631,6 @@ class DownloadDatabase:
             connection.rollback()
             raise
 
-    @_db_lock
     def update_chunk(self, chunk: Chunk) -> None:
         """Update an individual existing chunk."""
         connection = self._get_connection()
@@ -630,26 +686,33 @@ class DownloadDatabase:
 
         connection.commit()
 
-    @_db_lock
     def recover_interrupted_downloads(self) -> list[Download]:
-        """Recover downloads left in DOWNLOADING or VERIFYING state.
+        """Recover downloads left in PENDING, DOWNLOADING or VERIFYING state.
 
-        Converts downloads and their chunks left in DOWNLOADING or VERIFYING
-        state to PAUSED. Returns the recovered download records with their
-        chunk data.
+        Converts downloads left in PENDING, DOWNLOADING or VERIFYING state,
+        and their chunks left in DOWNLOADING or VERIFYING state, to PAUSED. A
+        pending one waited for its turn (``max_concurrent_files``) when the
+        service ended without a stop, which leaves those paused; no task holds
+        it now, and only a resume would start it (#140). Returns the recovered
+        download records with their chunk data.
         """
         connection = self._get_connection()
 
         try:
             connection.execute("BEGIN TRANSACTION")
 
-            # First, select the IDs of downloads currently in DOWNLOADING or VERIFYING state
+            # First, select the IDs of downloads currently in PENDING,
+            # DOWNLOADING or VERIFYING state
             download_rows = connection.execute(
                 """
                 SELECT id FROM downloads
-                WHERE status IN (?, ?)
+                WHERE status IN (?, ?, ?)
                 """,
-                (DownloadStatus.DOWNLOADING.value, DownloadStatus.VERIFYING.value),
+                (
+                    DownloadStatus.PENDING.value,
+                    DownloadStatus.DOWNLOADING.value,
+                    DownloadStatus.VERIFYING.value,
+                ),
             ).fetchall()
 
             download_ids = [row["id"] for row in download_rows]
@@ -658,14 +721,14 @@ class DownloadDatabase:
                 connection.commit()
                 return []
 
-            # Update downloads in DOWNLOADING or VERIFYING state to PAUSED
+            # Update those downloads to PAUSED
             connection.execute(
                 """
                 UPDATE downloads
                 SET status = ?, updated_at = ?
                 WHERE id IN ({})
                 """.format(",".join("?" * len(download_ids))),
-                [DownloadStatus.PAUSED.value, int(connection.execute("SELECT strftime('%s', 'now')").fetchone()[0])] + download_ids,
+                [DownloadStatus.PAUSED.value, self._now()] + download_ids,
             )
 
             # Update chunks in DOWNLOADING or VERIFYING state to PAUSED
@@ -693,7 +756,8 @@ class DownloadDatabase:
                 return []
 
             chunk_rows = connection.execute(
-                f"SELECT * FROM chunks WHERE download_id IN ({placeholders})",
+                f"SELECT * FROM chunks WHERE download_id IN ({placeholders}) "
+            "ORDER BY download_id, id",
                 download_ids,
             ).fetchall()
 

@@ -1,17 +1,20 @@
 """Tests for persistent download resumption with SQLite storage."""
 
-import asyncio
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
 
 import aiohttp
 import pytest
+from aiohttp import web
 
 from forgedl.database import DownloadDatabase
 from forgedl.downloader import DownloadManager
-from forgedl.models import Chunk, ChunkStatus, Download, DownloadStatus
-
+from forgedl.models import (
+    ChunkStatus,
+    Download,
+    DownloadConfig,
+    DownloadStatus,
+)
 
 # Small chunks for fast, multi-chunk integration tests
 CONFIG = type('Config', (), {
@@ -41,7 +44,7 @@ class ServerState:
         self.head_requests = []
 
 
-async def http_server(app, state: ServerState):
+async def http_server_variant1(app, state: ServerState):
     """Create an aiohttp server with the given mutable state."""
 
     async def handle_get(request):
@@ -183,7 +186,7 @@ async def http_server_fixture(server_state, aiohttp_server):
     return server, server_state
 
 
-def seed_download(manager: DownloadManager, database: DownloadDatabase,
+def seed_download_variant1(manager: DownloadManager, database: DownloadDatabase,
                   download_id: int, payload: bytes,
                   etag: str | None = None,
                   last_modified: str | None = None) -> Download:
@@ -191,7 +194,7 @@ def seed_download(manager: DownloadManager, database: DownloadDatabase,
 
     # Create download record
     download = Download(
-        url=f"http://localhost/file",
+        url="http://localhost/file",
         output_path=Path(f"/tmp/test_download_{download_id}"),
         id=download_id,
         total_bytes=len(payload),
@@ -238,26 +241,6 @@ def seed_download(manager: DownloadManager, database: DownloadDatabase,
 
 
 
-
-
-"""Tests for persistent download resumption with SQLite storage."""
-
-import asyncio
-import shutil
-from pathlib import Path
-
-import pytest
-from aiohttp import web
-
-from forgedl.database import DownloadDatabase
-from forgedl.downloader import DownloadManager
-from forgedl.models import (
-    Chunk,
-    ChunkStatus,
-    Download,
-    DownloadConfig,
-    DownloadStatus,
-)
 
 
 # Configuration for the tests
@@ -566,6 +549,71 @@ async def test_persistent_resume_missing_chunk(http_server):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "kept"),
+    [(ChunkStatus.PAUSED, 7), (ChunkStatus.COMPLETED, 0)],
+)
+async def test_persistent_resume_keeps_an_unfinished_chunks_bytes(
+    http_server,
+    status: ChunkStatus,
+    kept: int,
+):
+    """After a pause, an unfinished chunk asks only for the bytes it lacks; a
+    completed chunk whose file came up short starts over from its first byte."""
+    base_url, state = http_server
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        database = DownloadDatabase(tmp_path / "test.db")
+        database.connect()
+
+        payload = bytes(range(100))
+        state.payload = payload
+        state.etag = '"test-etag"'
+
+        manager = DownloadManager(database=database)
+        output_path = tmp_path / "download.bin"
+        download = seed_download(
+            manager,
+            database,
+            9,
+            f"{base_url}/file",
+            output_path,
+            payload,
+            etag=state.etag,
+        )
+
+        # The pause left 7 of this chunk's 20 bytes on disk.
+        chunk = download.chunks[2]
+        chunk.temp_path.write_bytes(
+            payload[chunk.start_byte:chunk.start_byte + 7]
+        )
+        chunk.status = status
+        chunk.downloaded_bytes = 7
+        database.update_chunk(chunk)
+
+        resume_download = Download(
+            url=f"{base_url}/file",
+            output_path=output_path,
+            id=download.id,
+            total_bytes=download.total_bytes,
+            etag=download.etag,
+            status=DownloadStatus.PAUSED,
+        )
+        await DownloadManager(database=database).download_parallel(
+            resume_download, CONFIG
+        )
+
+        assert resume_download.status == DownloadStatus.COMPLETED
+        assert output_path.read_bytes() == payload
+        assert state.range_requests == [
+            f"bytes={chunk.start_byte + kept}-{chunk.end_byte - 1}"
+        ]
+
+        database.close()
+
+
+@pytest.mark.asyncio
 async def test_persistent_resume_etag_change(http_server):
     """Test 3: Resume with changed ETag invalidates old chunks."""
     base_url, state = http_server
@@ -602,9 +650,6 @@ async def test_persistent_resume_etag_change(http_server):
             etag=state.etag,
             last_modified=state.last_modified,
         )
-
-        # Capture the temp directory
-        temp_dir = Path(manager._get_chunk_temp_dir(download))
 
         # Change server state
         state.payload = payload2
@@ -688,9 +733,6 @@ async def test_persistent_resume_size_change(http_server):
             last_modified=state.last_modified,
         )
 
-        # Capture the temp directory
-        temp_dir = Path(manager._get_chunk_temp_dir(download))
-
         # Change server state with different size
         state.payload = payload2
         state.range_requests = []
@@ -770,9 +812,6 @@ async def test_persistent_resume_corrupted_geometry(http_server):
             etag=state.etag,
             last_modified=state.last_modified,
         )
-
-        # Capture the temp directory
-        temp_dir = Path(manager._get_chunk_temp_dir(download))
 
         # Corrupt a chunk's geometry in the database
         if download.chunks:
@@ -855,9 +894,6 @@ async def test_persistent_resume_no_validators(http_server):
             last_modified=state.last_modified,
         )
 
-        # Capture the temp directory
-        temp_dir = Path(manager._get_chunk_temp_dir(download))
-
         # Remove validators from server
         state.etag = None
         state.last_modified = None
@@ -899,63 +935,3 @@ async def test_persistent_resume_no_validators(http_server):
         assert sorted(data_chunk_requests) == sorted(expected_ranges)
 
         database.close()
-
-
-# ---------------------------------------------------------------------------
-# Phase 8: controlled local HTTP server fixture (Range requests, recorded)
-# ---------------------------------------------------------------------------
-class ControlledState:
-    """Payload plus record of Range request headers."""
-
-    def __init__(self, payload: bytes):
-        self.payload = payload
-        self.range_requests: list[str] = []
-
-
-async def test_controlled_http_server_range_request():
-    """The controlled server serves a Range request (206) and records it."""
-    import re
-
-    payload = b"0123456789abcdefghijklmnopqrstuvwxyz"[:40]
-    state = ControlledState(payload)
-
-    async def handle_get(request: web.Request) -> web.Response:
-        range_header = request.headers.get("Range")
-        if range_header:
-            state.range_requests.append(range_header)
-            match = re.match(r"bytes=(\d+)-(\d+)", range_header)
-            start = int(match.group(1))
-            end = int(match.group(2))
-            return web.Response(
-                status=206,
-                body=state.payload[start:end + 1],
-                headers={"Content-Range": f"bytes {start}-{end}/{len(state.payload)}"},
-            )
-        return web.Response(body=state.payload, status=200)
-
-    app = web.Application()
-    app.router.add_get("/file", handle_get)
-
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = site._server.sockets[0].getsockname()[1]
-    base_url = f"http://127.0.0.1:{port}"
-
-    try:
-        import aiohttp
-
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                f"{base_url}/file", headers={"Range": "bytes=0-4"}
-            ) as resp:
-                assert resp.status == 206
-                text = await resp.text()
-                assert text == "01234"
-                assert resp.headers["Content-Range"] == f"bytes 0-4/{len(payload)}"
-                assert resp.headers["Content-Length"] == "5"
-    finally:
-        await runner.cleanup()
-
-    assert state.range_requests == ["bytes=0-4"]

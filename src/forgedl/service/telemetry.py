@@ -1,38 +1,59 @@
-"""Dedicated telemetry server for live download progress streaming.
+"""Live telemetry of the downloads the service runs.
 
-This module provides a separate Unix domain socket for real-time telemetry
-that is completely independent from the IPC command channel.
+:class:`TelemetryCollector` holds what the progress callbacks report: each
+running download's bytes, percentage and speed, and each of its chunks. It
+feeds the event stream (:mod:`forgedl.service.stream`): the service builds its
+``progress`` updates from it (at most one per download per interval, with the
+chunks that changed), and lays it over the database's records in a
+``snapshot``, so a subscriber sees the live numbers of a running download
+rather than the last ones saved.
 
 Architecture:
-    Background Service
-           |
-       DownloadManager
-           |
-       TelemetryCollector <-- Live data from downloads
-           |
-       TelemetryServer    <-- Unix socket server
-           |
-       Dashboard          <-- Dedicated telemetry client
+    DownloadManager --progress callbacks--> DownloadService
+                                               |
+                                      TelemetryCollector (live numbers)
+                                               |
+                                      ProgressCoalescer (one update an interval)
+                                               |
+                                      EventStream --> subscribers (IPC socket)
 """
 
-import asyncio
-import json
-import os
-import socket
-import struct
 import threading
 import time
-from dataclasses import dataclass, field, asdict
-from pathlib import Path
-from typing import Optional, Callable
 from collections import deque
+from dataclasses import dataclass, field
+from itertools import pairwise
+from pathlib import Path
 
-# Message types for telemetry protocol
-TELEMETRY_TYPE_SNAPSHOT = 1
-TELEMETRY_TYPE_UPDATE = 2
-
-# Frame header size: 4 bytes length + 4 bytes type
-FRAME_HEADER_SIZE = 8
+# A download's speed is the bytes it gained over the last SPEED_WINDOW seconds
+# of its reports, divided by the time they took. A download in chunks reports
+# after each block any of its chunks writes, often several within a
+# millisecond, so the rate between two reports says nothing of its speed.
+# A download that has reported nothing for SPEED_WINDOW has no speed: its
+# bytes have stopped, as from a server that holds the connection and sends
+# nothing, and a stall sends no report that would measure it again.
+SPEED_WINDOW = 1.0
+# One whose bytes come in bursts further apart than SPEED_WINDOW (a server that
+# sends 16 KiB every 2 s) keeps its speed for this many times the longest wait
+# between the reports its speed spans, so it has a speed between two bursts.
+# A stall is not such a wait: a download that had a speed, measured over two
+# reports or more, and lost it after reporting nothing for its stall time
+# (TelemetryCollector._stall_after) has stalled, and its next report starts
+# its measurement again, as its first does. So the stall's seconds are not in
+# the speed of the bytes after it, and those bytes, as 256 KiB after a stall
+# of 6 s, are not a burst whose speed is kept for twice that. A wait comes
+# again where a stall does not: a burst shorter than SPEED_WINDOW, between a
+# wait and one at most this many times as long, is one of bursts, as 128 KiB
+# read in two reports every 2 s, and the wait after it is no stall
+# (TelemetryCollector._stalled).
+SPEED_STALL_FACTOR = 2.0
+# The shortest time a speed is measured over: the bytes of a download's first
+# reports, a few milliseconds apart, count as gained over this long, so its
+# speed is set from its first bytes and never far above what arrives.
+SPEED_MIN_SPAN = 0.1
+# A report closer than this to the last one kept is not kept: within the
+# window it adds nothing to the speed.
+SPEED_SAMPLE_GAP = 0.05
 
 
 @dataclass
@@ -44,21 +65,8 @@ class ChunkTelemetry:
     downloaded_bytes: int = 0
     status: str = "pending"
     retries: int = 0
-    error: Optional[str] = None
+    error: str | None = None
     progress: float = 0.0
-
-    def to_dict(self) -> dict:
-        result = {
-            "id": self.id,
-            "start_byte": self.start_byte,
-            "end_byte": self.end_byte,
-            "downloaded_bytes": self.downloaded_bytes,
-            "status": self.status,
-            "retries": self.retries,
-            "error": self.error,
-            "progress": self.progress,
-        }
-        return result
 
 
 @dataclass
@@ -69,15 +77,15 @@ class DownloadTelemetry:
     output_path: str
     status: str
     downloaded_bytes: int = 0
-    total_bytes: Optional[int] = None
-    error: Optional[str] = None
+    total_bytes: int | None = None
+    error: str | None = None
     progress: float = 0.0
     speed_bytes_per_sec: float = 0.0
     chunks: list[ChunkTelemetry] = field(default_factory=list)
     timestamp: float = 0.0
 
     @property
-    def remaining_bytes(self) -> Optional[int]:
+    def remaining_bytes(self) -> int | None:
         if self.total_bytes is None:
             return None
         return max(0, self.total_bytes - self.downloaded_bytes)
@@ -85,43 +93,6 @@ class DownloadTelemetry:
     @property
     def filename(self) -> str:
         return Path(self.output_path).name
-
-    def to_dict(self) -> dict:
-        result = {
-            "id": self.id,
-            "url": self.url,
-            "output_path": self.output_path,
-            "status": self.status,
-            "downloaded_bytes": self.downloaded_bytes,
-            "total_bytes": self.total_bytes,
-            "error": self.error,
-            "progress": self.progress,
-            "speed_bytes_per_sec": self.speed_bytes_per_sec,
-            "chunks": [c.to_dict() for c in self.chunks],
-            # Aggregate chunk counts (see models.Download.completed_chunks /
-            # total_chunks semantics: completed = COMPLETED or VERIFIED).
-            "completed_chunks": sum(
-                1 for c in self.chunks if c.status in ("completed", "verified")
-            ),
-            "total_chunks": len(self.chunks),
-            "timestamp": self.timestamp,
-        }
-        if self.remaining_bytes is not None:
-            result["remaining_bytes"] = self.remaining_bytes
-        return result
-
-
-@dataclass
-class TelemetrySnapshot:
-    """Complete snapshot of all download telemetry."""
-    downloads: list[DownloadTelemetry] = field(default_factory=list)
-    timestamp: float = 0.0
-
-    def to_dict(self) -> dict:
-        return {
-            "downloads": [d.to_dict() for d in self.downloads],
-            "timestamp": self.timestamp,
-        }
 
 
 class TelemetryCollector:
@@ -134,12 +105,13 @@ class TelemetryCollector:
     def __init__(self):
         self._downloads: dict[int, DownloadTelemetry] = {}
         self._chunks: dict[tuple[int, int], ChunkTelemetry] = {}  # (download_id, chunk_id) -> telemetry
-        self._last_bytes: dict[int, int] = {}  # download_id -> last recorded bytes
-        self._last_time: dict[int, float] = {}  # download_id -> last measurement time
-        # Rolling (timestamp, cumulative_bytes) samples per download for a
-        # stable average speed over a 1 second window.
-        self._history: dict[int, deque[tuple[float, int]]] = {}
-        self._speed_cache: dict[int, float] = {}  # download_id -> cached speed
+        # download_id -> the (time, bytes) of its reports its speed is measured
+        # over, oldest first
+        self._samples: dict[int, deque[tuple[float, int]]] = {}
+        # download_id -> the time of the first report of its current burst
+        # (its reports since it last reported nothing for SPEED_WINDOW), and
+        # how long it reported nothing before it (None: its first burst)
+        self._bursts: dict[int, tuple[float, float | None]] = {}
         self._lock = threading.Lock()
 
     def update_chunk(
@@ -151,9 +123,9 @@ class TelemetryCollector:
         downloaded_bytes: int,
         status: str,
         retries: int = 0,
-        error: Optional[str] = None,
-    ) -> None:
-        """Update telemetry for a chunk."""
+        error: str | None = None,
+    ) -> ChunkTelemetry:
+        """Update telemetry for a chunk; return the chunk's telemetry."""
         chunk_key = (download_id, chunk_id)
 
         chunk = ChunkTelemetry(
@@ -169,6 +141,8 @@ class TelemetryCollector:
 
         with self._lock:
             self._chunks[chunk_key] = chunk
+            self._sync_download_chunks(download_id)
+        return chunk
 
     def update_download(
         self,
@@ -177,60 +151,17 @@ class TelemetryCollector:
         output_path: str,
         status: str,
         downloaded_bytes: int,
-        total_bytes: Optional[int],
-        error: Optional[str] = None,
-        speed_bytes_per_sec: Optional[float] = None,
-    ) -> float:
-        """
-        Update telemetry for a download.
+        total_bytes: int | None,
+        error: str | None = None,
+    ) -> DownloadTelemetry:
+        """Update telemetry for a download; return the download's telemetry.
 
-        Args:
-            download_id: The download identifier.
-            url: Download URL.
-            output_path: Output file path.
-            status: Current download status.
-            downloaded_bytes: Total bytes downloaded so far.
-            total_bytes: Total expected bytes (or None if unknown).
-            error: Error message if any.
-            speed_bytes_per_sec: Pre-calculated speed from the progress tracker.
-                If provided, this is used directly instead of being recalculated.
-
-        Returns:
-            Speed in bytes/sec (either pre-calculated or from rolling window).
+        Its speed is measured over its last reports (:data:`SPEED_WINDOW`).
         """
         now = time.monotonic()
 
-        # Use pre-calculated speed if provided (from ProgressTracker), otherwise
-        # calculate from the rolling window. This ensures telemetry uses the same
-        # speed calculation as progress events, avoiding double-counting discrepancies.
-        if speed_bytes_per_sec is not None:
-            speed = speed_bytes_per_sec
-        else:
-            # Calculate speed from a rolling one-second window instead of an
-            # instantaneous delta, which smooths momentary network jitter.
-            with self._lock:
-                if download_id not in self._history:
-                    self._history[download_id] = deque()
-
-                history = self._history[download_id]
-                history.append((now, downloaded_bytes))
-
-                # Evict samples outside the one-second window. A sample exactly at
-                # ``now - 1.0`` is still within the window.
-                cutoff = now - 1.0
-                while history and history[0][0] < cutoff:
-                    history.popleft()
-
-                if len(history) >= 2:
-                    oldest_time, oldest_bytes = history[0]
-                    time_delta = now - oldest_time
-                    if time_delta > 0:
-                        bytes_delta = max(0, downloaded_bytes - oldest_bytes)
-                        speed = bytes_delta / time_delta
-                    else:
-                        speed = 0.0
-                else:
-                    speed = 0.0
+        with self._lock:
+            speed = self._measure_speed(download_id, downloaded_bytes, now)
 
         download = DownloadTelemetry(
             id=download_id,
@@ -247,78 +178,194 @@ class TelemetryCollector:
         )
 
         with self._lock:
+            # A download in chunks reports after each block a chunk writes:
+            # its chunk list, which update_chunk keeps, is carried over rather
+            # than gathered from every chunk again.
+            previous = self._downloads.get(download_id)
             self._downloads[download_id] = download
-            self._sync_download_chunks(download_id)
+            if previous is not None:
+                download.chunks = previous.chunks
+            else:
+                self._sync_download_chunks(download_id)
 
-        return speed
+        return download
 
-    def add_download(
+    def track(
         self,
         download_id: int,
         url: str,
         output_path: str,
+        status: str,
+        downloaded_bytes: int,
+        total_bytes: int | None,
     ) -> None:
-        """Register a new download for telemetry."""
+        """Start a download's telemetry from its record, unless it has some.
+
+        For a download whose chunks report before it does; its speed is
+        measured from its own reports (:meth:`update_download`).
+        """
         with self._lock:
-            if download_id not in self._downloads:
-                self._downloads[download_id] = DownloadTelemetry(
-                    id=download_id,
-                    url=url,
-                    output_path=output_path,
-                    status="pending",
-                    downloaded_bytes=0,
-                    total_bytes=None,
-                    error=None,
-                    progress=0.0,
-                    speed_bytes_per_sec=0.0,
-                )
+            if download_id in self._downloads:
+                return
+            self._downloads[download_id] = DownloadTelemetry(
+                id=download_id,
+                url=url,
+                output_path=output_path,
+                status=status,
+                downloaded_bytes=downloaded_bytes,
+                total_bytes=total_bytes,
+                progress=self._calculate_download_progress(
+                    downloaded_bytes, total_bytes
+                ),
+                timestamp=time.monotonic(),
+            )
+            self._sync_download_chunks(download_id)
+
+    def get(self, download_id: int) -> DownloadTelemetry | None:
+        """The download's telemetry, or ``None`` when it has none.
+
+        One that has reported nothing for :data:`SPEED_WINDOW` has no speed:
+        the one measured at its last report is dropped, rather than held for
+        as long as its bytes stay stopped. One whose reports come further
+        apart keeps it longer (:meth:`_stall_after`)."""
+        with self._lock:
+            download = self._downloads.get(download_id)
+            if (
+                download is not None
+                and download.speed_bytes_per_sec
+                and time.monotonic() - download.timestamp
+                >= self._stall_after(download_id)
+            ):
+                download.speed_bytes_per_sec = 0.0
+            return download
+
+    def chunk(self, download_id: int, chunk_id: int) -> ChunkTelemetry | None:
+        """One chunk's telemetry, or ``None`` when it has none."""
+        with self._lock:
+            return self._chunks.get((download_id, chunk_id))
+
+    def chunks(self, download_id: int) -> dict[int, ChunkTelemetry]:
+        """The telemetry of the download's chunks, by chunk id."""
+        with self._lock:
+            return {
+                chunk_id: chunk
+                for (dl_id, chunk_id), chunk in self._chunks.items()
+                if dl_id == download_id
+            }
+
+    def set_status(self, download_id: int, status: str, error: str | None = None) -> None:
+        """Record a download's new status; one that is not running has no speed."""
+        with self._lock:
+            download = self._downloads.get(download_id)
+            if download is None:
+                return
+            download.status = status
+            if error is not None:
+                download.error = error
+            if status != "downloading":
+                download.speed_bytes_per_sec = 0.0
+                self._samples.pop(download_id, None)
+                self._bursts.pop(download_id, None)
 
     def complete_download(self, download_id: int) -> None:
         """Mark a download as complete."""
+        self.set_status(download_id, "completed")
         with self._lock:
             if download_id in self._downloads:
-                self._downloads[download_id].status = "completed"
                 self._downloads[download_id].progress = 100.0
 
     def error_download(self, download_id: int, error: str) -> None:
         """Mark a download as failed."""
-        with self._lock:
-            if download_id in self._downloads:
-                self._downloads[download_id].status = "failed"
-                self._downloads[download_id].error = error
+        self.set_status(download_id, "failed", error)
 
     def pause_download(self, download_id: int) -> None:
         """Mark a download as paused."""
-        with self._lock:
-            if download_id in self._downloads:
-                self._downloads[download_id].status = "paused"
-
-    def resume_download(self, download_id: int) -> None:
-        """Mark a download as resumed (back to downloading)."""
-        with self._lock:
-            if download_id in self._downloads:
-                self._downloads[download_id].status = "downloading"
+        self.set_status(download_id, "paused")
 
     def remove_download(self, download_id: int) -> None:
         """Remove a download from telemetry."""
         with self._lock:
             self._downloads.pop(download_id, None)
+            self._samples.pop(download_id, None)
+            self._bursts.pop(download_id, None)
             # Also remove associated chunks
             keys_to_remove = [k for k in self._chunks.keys() if k[0] == download_id]
             for k in keys_to_remove:
                 self._chunks.pop(k)
 
-    def get_snapshot(self) -> TelemetrySnapshot:
-        """Get a snapshot of all current telemetry."""
-        with self._lock:
-            downloads = list(self._downloads.values())
-            # Ensure chunks are synced
-            for dl in downloads:
-                self._sync_download_chunks(dl.id)
-            return TelemetrySnapshot(
-                downloads=downloads,
-                timestamp=time.monotonic(),
-            )
+    def _measure_speed(self, download_id: int, downloaded_bytes: int, now: float) -> float:
+        """The download's speed at a report of ``downloaded_bytes`` at ``now``:
+        the bytes gained since its oldest report in the window, over the time
+        since (at least :data:`SPEED_MIN_SPAN`). Its first report has none.
+        Bytes that fall (a chunk that starts its file over) start the
+        measurement again from them, and so does a report after a stall
+        (:meth:`_stalled`): the speed of a stream that goes on after a stall of
+        4 s read far too low for a second, the stall's seconds in it (#103).
+        Call it holding the lock."""
+        samples = self._samples.setdefault(download_id, deque())
+        stalled = bool(samples) and self._stalled(download_id, now)
+        self._note_burst(download_id, now, first=not samples)
+        if samples and (downloaded_bytes < samples[-1][1] or stalled):
+            samples.clear()
+        if not samples or now - samples[-1][0] >= SPEED_SAMPLE_GAP:
+            samples.append((now, downloaded_bytes))
+        # The oldest report kept is the last one at or before the window's
+        # start, so the speed spans the whole window once it has run that long.
+        while len(samples) > 1 and samples[1][0] <= now - SPEED_WINDOW:
+            samples.popleft()
+        since, base = samples[0]
+        if since >= now:
+            return 0.0
+        return (downloaded_bytes - base) / max(now - since, SPEED_MIN_SPAN)
+
+    def _stalled(self, download_id: int, now: float) -> bool:
+        """Whether the download, reporting at ``now``, had stalled: it had a
+        speed, measured over two reports or more, and has reported nothing
+        since for its stall time (:meth:`_stall_after`), so it lost that speed.
+        A wait after a single report, as after the first burst of a server
+        that sends 16 KiB every 2 s, is a wait between bursts. So is one that
+        comes again: a burst shorter than :data:`SPEED_WINDOW` that a wait
+        came before, and that waited at most :data:`SPEED_STALL_FACTOR` times
+        that long since. Bytes that come 128 KiB every 2 s, read in two
+        reports, lost their speed a second after each burst, and kept it
+        between none (#103); a stall, as 6 s after a stream, is the first such
+        wait. Call it holding the lock."""
+        last = self._downloads.get(download_id)
+        if (
+            last is None
+            or len(self._samples.get(download_id, ())) < 2
+            or now - last.timestamp < self._stall_after(download_id)
+        ):
+            return False
+        started, waited = self._bursts.get(download_id, (last.timestamp, None))
+        return (
+            waited is None
+            or last.timestamp - started >= SPEED_WINDOW
+            or now - last.timestamp > SPEED_STALL_FACTOR * waited
+        )
+
+    def _note_burst(self, download_id: int, now: float, first: bool) -> None:
+        """Note a report at ``now``: one after the download reported nothing
+        for :data:`SPEED_WINDOW` starts a burst, after that wait; its
+        ``first`` report, or its first since it stopped, starts one after
+        none. Call it holding the lock, after :meth:`_stalled`."""
+        last = self._downloads.get(download_id)
+        if first or last is None:
+            self._bursts[download_id] = (now, None)
+        elif now - last.timestamp >= SPEED_WINDOW:
+            self._bursts[download_id] = (now, now - last.timestamp)
+
+    def _stall_after(self, download_id: int) -> float:
+        """How long the download may report nothing before it has no speed:
+        :data:`SPEED_WINDOW`, or :data:`SPEED_STALL_FACTOR` times the longest
+        wait between the reports its speed spans when that is longer, as for
+        bytes that come in bursts seconds apart. A stall is no such wait: the
+        reports before it are dropped (:meth:`_measure_speed`), so a stream
+        that stalls again within a second of a stall ending has no speed a
+        second after its last bytes (#103). Call it holding the lock."""
+        samples = self._samples.get(download_id, ())
+        waits = (later[0] - earlier[0] for earlier, later in pairwise(samples))
+        return max(SPEED_WINDOW, SPEED_STALL_FACTOR * max(waits, default=0.0))
 
     def _calculate_chunk_progress(
         self,
@@ -335,7 +382,7 @@ class TelemetryCollector:
     def _calculate_download_progress(
         self,
         downloaded_bytes: int,
-        total_bytes: Optional[int],
+        total_bytes: int | None,
     ) -> float:
         """Calculate download progress percentage."""
         if total_bytes is None or total_bytes <= 0:
@@ -354,249 +401,3 @@ class TelemetryCollector:
         chunks.sort(key=lambda c: c.id)
 
         self._downloads[download_id].chunks = chunks
-
-
-class TelemetryServer:
-    """Unix domain socket server for telemetry streaming."""
-
-    def __init__(
-        self,
-        socket_path: Path,
-        collector: TelemetryCollector,
-        update_interval: float = 1.0,
-    ):
-        """
-        Initialize telemetry server.
-
-        Args:
-            socket_path: Path to the Unix domain socket.
-            collector: TelemetryCollector instance for live data.
-            update_interval: Seconds between periodic snapshots.
-        """
-        self.socket_path = socket_path
-        self.collector = collector
-        self.update_interval = update_interval
-        self._server: Optional[asyncio.Server] = None
-        self._running = False
-        self._writers: dict[int, asyncio.StreamWriter] = {}
-        self._writer_lock = asyncio.Lock()
-        self._next_writer_id = 0
-
-    async def start(self) -> None:
-        """Start the telemetry server."""
-        if self.socket_path.exists():
-            try:
-                self.socket_path.unlink()
-            except OSError:
-                pass
-
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-
-        self._server = await asyncio.start_unix_server(
-            self._handle_client,
-            path=str(self.socket_path),
-        )
-
-        os.chmod(str(self.socket_path), 0o600)
-        self._running = True
-
-        print(f"[Telemetry] Server started on {self.socket_path}")
-
-    def stop(self) -> None:
-        """Stop the telemetry server."""
-        self._running = False
-        if self._server:
-            self._server.close()
-        try:
-            self.socket_path.unlink()
-        except OSError:
-            pass
-
-    async def _handle_client(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        """Handle a telemetry client connection."""
-        async with self._writer_lock:
-            writer_id = self._next_writer_id
-            self._next_writer_id += 1
-            self._writers[writer_id] = writer
-
-        try:
-            # Send initial snapshot
-            await self._send_snapshot(writer)
-
-            # Keep connection alive and send periodic updates
-            while self._running:
-                try:
-                    # Wait for update interval
-                    await asyncio.sleep(self.update_interval)
-
-                    # Send snapshot
-                    await self._send_snapshot(writer)
-
-                    # Check if client is still connected
-                    if writer.is_closing():
-                        break
-
-                except asyncio.CancelledError:
-                    break
-                except Exception:
-                    break
-
-        except Exception:
-            pass
-        finally:
-            async with self._writer_lock:
-                self._writers.pop(writer_id, None)
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
-
-    async def _send_snapshot(
-        self,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        """Send telemetry snapshot to a client."""
-        if writer.is_closing():
-            return
-
-        snapshot = self.collector.get_snapshot()
-
-        frame = self._encode_frame(
-            TELEMETRY_TYPE_SNAPSHOT,
-            snapshot.to_dict(),
-        )
-
-        writer.write(frame)
-
-        try:
-            await asyncio.wait_for(
-                writer.drain(),
-                timeout=5.0,
-            )
-        except (asyncio.TimeoutError, ConnectionResetError):
-            pass
-
-    def _encode_frame(
-        self,
-        msg_type: int,
-        data: dict,
-    ) -> bytes:
-        """Encode a telemetry frame."""
-        payload = json.dumps(data).encode("utf-8")
-        return (
-            struct.pack(">I", len(payload))
-            + struct.pack("<I", msg_type)
-            + payload
-        )
-
-
-class TelemetryClient:
-    """Client for connecting to the telemetry server.
-
-    This runs in the dashboard process and connects to the dedicated
-    telemetry socket for real-time telemetry updates.
-    """
-
-    def __init__(self, socket_path: Path):
-        """Initialize telemetry client.
-
-        Args:
-            socket_path: Path to the telemetry Unix domain socket.
-        """
-        self.socket_path = socket_path
-        self._socket: Optional[socket.socket] = None
-        self._connected = False
-        self._lock = threading.Lock()
-
-    def connect(self, timeout: float = 5.0) -> bool:
-        """Connect to the telemetry server."""
-        if not self.socket_path.exists():
-            return False
-
-        try:
-            self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self._socket.settimeout(timeout)
-            self._socket.connect(str(self.socket_path))
-            self._connected = True
-            return True
-        except (ConnectionRefusedError, OSError, FileNotFoundError):
-            self._connected = False
-            return False
-
-    def disconnect(self) -> None:
-        """Disconnect from the telemetry server."""
-        if self._socket:
-            try:
-                self._socket.close()
-            except OSError:
-                pass
-            self._socket = None
-        self._connected = False
-
-    def is_connected(self) -> bool:
-        """Check if connected to telemetry server."""
-        return self._connected and self._socket is not None
-
-    def read_snapshot(self, timeout: float = 1.0) -> Optional[dict]:
-        """Read a telemetry snapshot from the socket.
-
-        Returns:
-            Dictionary with telemetry data or None if read failed.
-        """
-        if self._socket is None:
-            return None
-
-        try:
-            # Use select to wait for data with timeout
-            import select
-            ready = select.select([self._socket], [], [], timeout)
-            if not ready[0]:
-                return None
-
-            # Read frame header (8 bytes: 4 for length, 4 for type)
-            header = self._read_exact(FRAME_HEADER_SIZE, timeout)
-            if header is None:
-                return None
-
-            length = struct.unpack(">I", header[:4])[0]
-            msg_type = struct.unpack("<I", header[4:8])[0]
-
-            if msg_type != TELEMETRY_TYPE_SNAPSHOT:
-                return None
-
-            # Read payload
-            payload = self._read_exact(length, timeout)
-            if payload is None:
-                return None
-
-            return json.loads(payload.decode("utf-8"))
-
-        except Exception:
-            self._connected = False
-            return None
-
-    def _read_exact(self, size: int, timeout: float) -> Optional[bytes]:
-        """Read exactly size bytes from socket."""
-        if self._socket is None:
-            return None
-
-        data = b""
-        self._socket.settimeout(timeout)
-
-        while len(data) < size:
-            try:
-                chunk = self._socket.recv(size - len(data))
-                if not chunk:
-                    return None if len(data) == 0 else None
-                data += chunk
-            except socket.timeout:
-                return None if len(data) == 0 else None
-            except OSError:
-                return None
-
-        return data

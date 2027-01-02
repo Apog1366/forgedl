@@ -6,7 +6,6 @@ import pytest
 
 from forgedl.models import Chunk, ChunkStatus, Download, DownloadConfig, DownloadStatus
 
-
 # Test Download model
 
 def test_download_defaults() -> None:
@@ -516,6 +515,32 @@ def test_download_config_invalid_max_redirects() -> None:
         DownloadConfig(max_redirects=-1)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "chunk_size",
+        "min_file_size",
+        "min_chunk_size",
+        "max_concurrent_files",
+        "max_concurrent_chunks_per_file",
+        "max_http_requests",
+        "timeout",
+        "retry_attempts",
+        "retry_backoff_base",
+        "retry_backoff_max",
+        "max_redirects",
+        "bandwidth_limit",
+        "progress_interval_ms",
+    ],
+)
+def test_download_config_refuses_a_number_that_is_not_finite(name, value) -> None:
+    """TOML has nan and inf, which no other check refuses (nan <= 0 is false)."""
+    with pytest.raises(ValueError) as refused:
+        DownloadConfig(**{name: value})
+    assert str(refused.value) == f"{name} must be a finite number, not {value!r}"
+
+
 def test_download_status_values() -> None:
     """Test DownloadStatus enumeration values."""
     assert DownloadStatus.PENDING.value == "pending"
@@ -536,23 +561,3 @@ def test_chunk_status_values() -> None:
     assert ChunkStatus.CANCELLED.value == "cancelled"
     assert ChunkStatus.VERIFYING.value == "verifying"
     assert ChunkStatus.VERIFIED.value == "verified"
-
-
-def test_download_config_default_download_directory() -> None:
-    """DownloadConfig exposes the new default_download_directory field."""
-    config = DownloadConfig(default_download_directory="/tmp/dl")
-    assert config.default_download_directory == "/tmp/dl"
-
-
-def test_download_config_default_download_directory_empty_normalized() -> None:
-    """An empty string is normalized to None."""
-    config = DownloadConfig(default_download_directory="")
-    assert config.default_download_directory is None
-
-
-def test_download_config_invalid_default_download_directory(tmp_path: Path) -> None:
-    """A default_download_directory that is an existing file is rejected."""
-    not_a_dir = tmp_path / "not_a_dir"
-    not_a_dir.write_text("x")
-    with pytest.raises(ValueError):
-        DownloadConfig(default_download_directory=str(not_a_dir))

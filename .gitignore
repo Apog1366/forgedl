@@ -7,5 +7,7 @@ __pycache__/
 build/
 dist/
 *.rar
-node_modules/
 .aider*
+# The browser extension's builds (web-ext) and a release's signed file
+web-ext-artifacts/
+src/forgedl/browser/*.xpi

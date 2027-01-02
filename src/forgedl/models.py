@@ -1,9 +1,11 @@
 """Domain models and configuration for Forge-DL."""
 
-from dataclasses import dataclass, field
+import math
+import time
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from pathlib import Path
-import time
+from typing import NamedTuple
 
 
 class DownloadStatus(str, Enum):
@@ -17,6 +19,18 @@ class DownloadStatus(str, Enum):
     PAUSED = "paused"
     CANCELLED = "cancelled"
     FAILED = "failed"
+
+
+class DownloadCommand(str, Enum):
+    """A command a user gives one download, as ``forgedl pause 2``.
+
+    Which states each accepts is :data:`DOWNLOAD_COMMANDS`.
+    """
+
+    PAUSE = "pause"
+    RESUME = "resume"
+    CANCEL = "cancel"
+    RETRY = "retry"
 
 
 class ChunkStatus(str, Enum):
@@ -373,10 +387,75 @@ class Download:
         self.status = new_status
         self.updated_at = int(time.time())
 
+    def allows(self, command: DownloadCommand) -> bool:
+        """Whether ``command`` may act on this download in its state
+        (:data:`DOWNLOAD_COMMANDS`)."""
+
+        return self.status in DOWNLOAD_COMMANDS[DownloadCommand(command)].sources
+
+    def refusal(self, command: DownloadCommand) -> str | None:
+        """The message refusing ``command`` in this download's state, naming
+        the state; None when :data:`DOWNLOAD_COMMANDS` allows it."""
+
+        if self.allows(command):
+            return None
+        return (
+            f"Cannot {DownloadCommand(command).value} download {self.id} "
+            f"in {self.status.value} state"
+        )
+
+
+class CommandRule(NamedTuple):
+    """The states a command accepts a download in, and the state it puts the
+    download in."""
+
+    sources: frozenset[DownloadStatus]
+    target: DownloadStatus
+
+
+# The state changes each command allows (#15). The service refuses a command
+# given a download in any other state with an error naming that state, and
+# leaves the download as it was: its state, its error and any running task.
+# Download.can_transition_to, above, is the changes the downloader may make;
+# this table is apart from it, since retry and resume take a download back to
+# pending, changes that one does not list. A resumed download, as an added or a
+# retried one, is pending until it has a slot (max_concurrent_files) and the
+# downloader starts it, which records it downloading (#140).
+DOWNLOAD_COMMANDS: dict[DownloadCommand, CommandRule] = {
+    DownloadCommand.PAUSE: CommandRule(
+        frozenset({DownloadStatus.PENDING, DownloadStatus.DOWNLOADING}),
+        DownloadStatus.PAUSED,
+    ),
+    DownloadCommand.RESUME: CommandRule(
+        frozenset({DownloadStatus.PAUSED}),
+        DownloadStatus.PENDING,
+    ),
+    DownloadCommand.CANCEL: CommandRule(
+        frozenset({
+            DownloadStatus.PENDING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.PAUSED,
+        }),
+        DownloadStatus.CANCELLED,
+    ),
+    DownloadCommand.RETRY: CommandRule(
+        frozenset({DownloadStatus.FAILED, DownloadStatus.CANCELLED}),
+        DownloadStatus.PENDING,
+    ),
+}
+
+
+# The time between two progress updates of a download on the service's event
+# stream, in milliseconds: 100 (10 a second) by default, 100 to 200 accepted.
+PROGRESS_INTERVAL_MS_DEFAULT = 100
+PROGRESS_INTERVAL_MS_MIN = 100
+PROGRESS_INTERVAL_MS_MAX = 200
+
 
 @dataclass(init=False)
 class DownloadConfig:
-    """Configuration controlling download behavior."""
+    """Configuration controlling download behavior, and the service's
+    progress interval (``progress_interval_ms``)."""
 
     chunk_size: int
     min_file_size: int
@@ -390,8 +469,7 @@ class DownloadConfig:
     retry_backoff_max: float
     max_redirects: int
     bandwidth_limit: int | None
-    download_dir: str | None = None
-    default_download_directory: str | None = None
+    progress_interval_ms: int
 
     def __init__(
         self,
@@ -408,15 +486,12 @@ class DownloadConfig:
         max_redirects: int = 5,
         bandwidth_limit: int | None = None,
         max_concurrent: int | None = None,
-        download_dir: str | None = None,
-        default_download_directory: str | None = None,
+        progress_interval_ms: int = PROGRESS_INTERVAL_MS_DEFAULT,
     ) -> None:
         if max_concurrent is not None:
             max_concurrent_files = max_concurrent
 
-        if default_download_directory is not None and str(default_download_directory).strip() == "":
-            default_download_directory = None
-
+        self.progress_interval_ms = progress_interval_ms
         self.chunk_size = chunk_size
         self.min_file_size = min_file_size
         self.min_chunk_size = min_chunk_size
@@ -429,8 +504,6 @@ class DownloadConfig:
         self.retry_backoff_max = retry_backoff_max
         self.max_redirects = max_redirects
         self.bandwidth_limit = bandwidth_limit
-        self.download_dir = download_dir
-        self.default_download_directory = default_download_directory
 
         self.validate()
 
@@ -447,6 +520,16 @@ class DownloadConfig:
 
     def validate(self) -> None:
         """Validate configuration values."""
+
+        # TOML has nan and inf, and no comparison below refuses them (nan <= 0
+        # is false): a timeout of nan ended the service at its first download.
+        # The command line refuses them too (settings.py).
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(
+                    f"{item.name} must be a finite number, not {value!r}"
+                )
 
         positive_values = {
             "chunk_size": self.chunk_size,
@@ -484,9 +567,14 @@ class DownloadConfig:
         if self.bandwidth_limit is not None and self.bandwidth_limit <= 0:
             raise ValueError("bandwidth_limit must be positive or None")
 
-        if self.default_download_directory is not None:
-            directory = Path(self.default_download_directory).expanduser()
-            if directory.exists() and not directory.is_dir():
-                raise ValueError(
-                    f"Invalid default_download_directory: {self.default_download_directory}"
-                )
+        interval = self.progress_interval_ms
+        if (
+            isinstance(interval, bool)
+            or not isinstance(interval, int)
+            or not PROGRESS_INTERVAL_MS_MIN <= interval <= PROGRESS_INTERVAL_MS_MAX
+        ):
+            raise ValueError(
+                "progress_interval_ms must be a whole number of milliseconds "
+                f"from {PROGRESS_INTERVAL_MS_MIN} to {PROGRESS_INTERVAL_MS_MAX} "
+                f"(10 to 5 progress updates a second), not {interval!r}"
+            )

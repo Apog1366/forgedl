@@ -1,42 +1,87 @@
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "forgedl"
+# The version's one place (#18): the code reads it from the installed package.
+# How it is raised for a release: RELEASING.md.
 version = "0.1.0"
 description = "A command-line download manager with concurrent HTTP downloads, pause/resume, persistent state, and live progress monitoring"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+# The licence text and upstream's notice go into every wheel and sdist (#124);
+# tests/test_packaging.py fails if either is dropped.
+license-files = ["LICENSE", "NOTICE"]
 
+# Ranges with no upper cap (#18): uv.lock pins the versions that run, and CI's
+# lowest job runs the suite on each lower bound here and in the dev extra. A
+# change that needs a newer version raises its bound.
 dependencies = [
-    "typer>=0.12",
+    "typer>=0.15.4",
     "rich>=13.0",
-    "toml>=0.10",
+    "tomli>=2.0; python_version < '3.11'",
+    "tomli-w>=1.0",
     "aiohttp>=3.9",
+    "prompt_toolkit>=3.0.29",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0",
+    "pytest>=8.2",
     "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
     "ruff>=0.8",
 ]
 
-[project.scripts]
-forgedl = "forgedl.cli:app"
+# The browser extension's end-to-end test (#22): it drives Firefox and
+# Chromium, so it runs on CI or in a container, never in the plain suite.
+e2e = [
+    "selenium>=4.27",
+]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[project.scripts]
+forgedl = "forgedl.__main__:main"
+
+# The packages are listed, as one comes from outside src/: the browser
+# extension's folder, browser/extension/, goes into every wheel as
+# forgedl/browser/extension/ (#22). A release's wheel also carries the signed
+# Firefox file beside it (RELEASING.md).
+[tool.setuptools]
+packages = [
+    "forgedl",
+    "forgedl.browser",
+    "forgedl.browser.extension",
+    "forgedl.interactive",
+    "forgedl.service",
+]
+
+[tool.setuptools.package-dir]
+"" = "src"
+"forgedl.browser.extension" = "browser/extension"
+
+[tool.setuptools.package-data]
+"forgedl.browser" = ["*.xpi"]
+"forgedl.browser.extension" = ["*.json", "*.html", "*.css", "*.js", "icons/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# A hung test fails after 60 s instead of stalling the run (pytest-timeout).
+timeout = 60
 
 [tool.ruff]
 line-length = 88
 target-version = "py310"
+
+[tool.ruff.lint]
+# BLE001 and S110 (#8): a broad except logs the error with its traceback or
+# re-raises it, and none only passes.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "BLE001", "S110"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument"]

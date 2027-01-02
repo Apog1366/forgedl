@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a pull request cancels its older run; every push to main runs in full.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: ruff and pytest (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the floor in pyproject.toml (requires-python); 3.15 is the newest
+        # stable Python. Move the second one up when a newer Python is released.
+        python-version: ["3.10", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install from uv.lock with the dev extra
+        run: uv sync --locked --extra dev
+
+      # The rules ruff checks are pinned in [tool.ruff.lint] of pyproject.toml (#12).
+      - name: ruff check
+        run: uv run --no-sync ruff check .
+
+      # tests/test_interactive_pty.py runs here as well: it opens its own
+      # pseudo-terminals (pty.openpty), so the runner needs no terminal of its own.
+      - name: pytest
+        run: uv run --no-sync pytest -ra
+
+  # The lower bounds in pyproject.toml are tested here (#18): every dependency
+  # pyproject.toml names, dev tools included, at the oldest version its range
+  # allows, and what they need at the newest version that fits. A change that
+  # needs a newer version fails here until its lower bound is raised.
+  lowest:
+    name: pytest on the lowest versions allowed (Python 3.10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The oldest versions go with the oldest Python ForgeDL supports; some of
+      # them have no build for the newest one.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.10"
+
+      # uv pip resolves afresh into .venv, so uv.lock is neither read nor changed.
+      - name: Install the lowest versions with the dev extra
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct --editable ".[dev]"
+
+      - name: Show the versions installed
+        run: uv pip list
+
+      - name: pytest
+        run: uv run --no-sync pytest -ra
+
+  # The browser extension (#22): Mozilla's linter checks it as
+  # addons.mozilla.org will. Its two warnings are expected: Chrome's
+  # background.service_worker key, which Firefox ignores, and Firefox for
+  # Android, which the extension does not target (browser/README.md).
+  extension-lint:
+    name: web-ext lint (browser extension)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: web-ext lint
+        run: npx --yes web-ext@10.10.0 lint --source-dir browser/extension
+
+  # The extension loaded in Firefox and in Chromium, handing links to the
+  # service through the real helper (tests/test_browser_extension_e2e.py), in
+  # the same Debian container a local run uses (browser/e2e.sh). The plain
+  # pytest jobs above skip that file: it starts browsers.
+  browser:
+    name: browser extension in Firefox and Chromium (end to end)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container:
+      image: ghcr.io/astral-sh/uv:0.12.20-python3.13-trixie-slim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Every release carries the extension of its version: the wheel has its
+      # files under forgedl/browser/extension/.
+      - name: The wheel carries the extension
+        run: |
+          uv build --wheel --out-dir /tmp/dist
+          python3 - <<'EOF'
+          import glob, json, zipfile
+          wheel = zipfile.ZipFile(glob.glob("/tmp/dist/*.whl")[0])
+          names = set(wheel.namelist())
+          manifest = json.loads(wheel.read("forgedl/browser/extension/manifest.json"))
+          for name in ("background.js", "popup.html", "options.html", "ask.html"):
+              assert f"forgedl/browser/extension/{name}" in names, name
+          assert "forgedl/browser/host.py" in names
+          print("the wheel carries the extension", manifest["version"])
+          EOF
+
+      - name: End to end in Firefox and Chromium
+        run: sh browser/e2e.sh

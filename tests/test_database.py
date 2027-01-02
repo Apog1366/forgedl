@@ -1,6 +1,7 @@
 
 """Tests for Forge-DL SQLite database."""
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -99,7 +100,7 @@ def test_list_downloads(tmp_path: Path) -> None:
 
 
 def test_update_download(tmp_path: Path) -> None:
-    database = DownloadDatabase(tmp_path / "downloads.db")
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=lambda: 3000.5)
     database.connect()
 
     download = make_download()
@@ -107,7 +108,6 @@ def test_update_download(tmp_path: Path) -> None:
 
     download.downloaded_bytes = 1024
     download.status = DownloadStatus.COMPLETED
-    download.updated_at = 3000
 
     database.update_download(download)
 
@@ -117,6 +117,113 @@ def test_update_download(tmp_path: Path) -> None:
     assert retrieved.downloaded_bytes == 1024
     assert retrieved.status == DownloadStatus.COMPLETED
     assert retrieved.updated_at == 3000
+    assert download.updated_at == 3000
+
+    database.close()
+
+
+class Clock:
+    """A clock the test sets: the Unix time :attr:`now`."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_save_that_changes_the_status_moves_updated_at(tmp_path: Path) -> None:
+    """#176: each change of status a save writes moves ``updated_at`` to the
+    time of that save, whatever time the saved copy holds; ``created_at``
+    stays."""
+    clock = Clock(5000)
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=clock)
+    database.connect()
+    database.add_download(make_download())
+    times = []
+
+    for status in (
+        DownloadStatus.PAUSED,
+        DownloadStatus.DOWNLOADING,
+        DownloadStatus.COMPLETED,
+        DownloadStatus.VERIFIED,
+        DownloadStatus.FAILED,
+        DownloadStatus.PENDING,
+    ):
+        clock.now += 7
+        download = database.get_download(1)
+        download.status = status
+        download.updated_at = 1  # a stale copy's time is not written
+        database.update_download(download)
+        times.append(database.get_download(1).updated_at)
+
+    assert times == [5007, 5014, 5021, 5028, 5035, 5042]
+    assert database.get_download(1).created_at == 1000
+
+    database.close()
+
+
+def test_a_save_that_keeps_the_status_never_takes_updated_at_back(
+    tmp_path: Path,
+) -> None:
+    """A save with the status unchanged writes the later of the record's time
+    and the copy's: a copy read before a pause, saved paused after it, keeps
+    the pause's time; a later time the copy holds is written."""
+    clock = Clock(5000)
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=clock)
+    database.connect()
+    database.add_download(make_download())
+    stale = database.get_download(1)
+    paused = database.get_download(1)
+    paused.status = DownloadStatus.PAUSED
+    database.update_download(paused)
+
+    clock.now = 9000
+    stale.status = DownloadStatus.PAUSED
+    stale.downloaded_bytes = 1000
+    database.update_download(stale)
+    kept = database.get_download(1)
+
+    later = database.get_download(1)
+    later.updated_at = 6000
+    database.update_download(later)
+
+    assert (kept.updated_at, kept.downloaded_bytes) == (5000, 1000)
+    assert stale.updated_at == 5000
+    assert database.get_download(1).updated_at == 6000
+
+    database.close()
+
+
+def test_a_save_of_a_missing_download_is_refused(tmp_path: Path) -> None:
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+    download = make_download(7)
+    download.updated_at = 2000
+
+    with pytest.raises(ValueError, match="Download ID 7 does not exist"):
+        database.update_download(download)
+
+    assert download.updated_at == 2000
+    database.close()
+
+
+def test_list_shows_the_download_changed_last_first(tmp_path: Path) -> None:
+    """#176: ``list`` orders by ``updated_at``, which a change of status
+    moves: the download changed last is listed first."""
+    clock = Clock(5000)
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=clock)
+    database.connect()
+    for download_id in (1, 2, 3):
+        database.add_download(make_download(download_id))
+
+    for download_id, status in ((2, DownloadStatus.PAUSED), (1, DownloadStatus.FAILED)):
+        clock.now += 10
+        download = database.get_download(download_id)
+        download.status = status
+        database.update_download(download)
+
+    assert [d.id for d in database.list_downloads()] == [1, 2, 3]
 
     database.close()
 
@@ -719,3 +826,228 @@ def test_recovery_persistence(tmp_path: Path) -> None:
     assert retrieved.status == DownloadStatus.PAUSED
 
     database2.close()
+
+
+def test_recovery_pauses_a_download_left_pending(tmp_path: Path) -> None:
+    """#140: a download that waited for its turn when the service ended
+    without a stop is left pending, with no task to start it; the next start
+    pauses it, as one left downloading, so resume takes it."""
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+    waiting = make_download(1)
+    waiting.status = DownloadStatus.PENDING
+    waiting.chunks = [
+        make_chunk(download_id=1, chunk_id=1, start_byte=0, end_byte=1024)
+    ]
+    database.add_download(waiting)
+
+    recovered = database.recover_interrupted_downloads()
+
+    assert [d.id for d in recovered] == [1]
+    record = database.get_download(1)
+    assert record.status == DownloadStatus.PAUSED
+    assert record.chunks[0].status == ChunkStatus.PENDING
+    assert database.recover_interrupted_downloads() == []
+    database.close()
+
+
+def test_recovery_moves_updated_at_to_the_time_it_pauses(tmp_path: Path) -> None:
+    database = DownloadDatabase(tmp_path / "downloads.db", clock=Clock(8000))
+    database.connect()
+    database.add_download(make_download(1))
+
+    [recovered] = database.recover_interrupted_downloads()
+
+    assert recovered.updated_at == 8000
+    assert database.get_download(1).updated_at == 8000
+    database.close()
+
+
+def test_held_destinations_are_those_of_downloads_that_may_still_write(
+    tmp_path: Path,
+) -> None:
+    # #41: a pending, downloading, verifying or paused download holds its
+    # destination; one that ended holds none.
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+    for download_id, status in enumerate(DownloadStatus, start=1):
+        download = make_download(download_id)
+        download.status = status
+        download.output_path = Path(f"{status.value}.bin")
+        database.add_download(download)
+
+    held = database.held_destinations()
+
+    holding = (
+        DownloadStatus.PENDING,
+        DownloadStatus.DOWNLOADING,
+        DownloadStatus.VERIFYING,
+        DownloadStatus.PAUSED,
+    )
+    assert held == [
+        (download_id, Path(f"{status.value}.bin"), status)
+        for download_id, status in enumerate(DownloadStatus, start=1)
+        if status in holding
+    ]
+    database.close()
+
+
+def test_delete_downloads(tmp_path: Path) -> None:
+    """Test deleting download records removes both the download and chunks."""
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+
+    # Create multiple downloads with chunks
+    for i in range(1, 4):
+        download = make_download(i)
+        download.chunks = [
+            make_chunk(download_id=i, chunk_id=1, start_byte=0, end_byte=256),
+            make_chunk(download_id=i, chunk_id=2, start_byte=256, end_byte=512),
+        ]
+        database.add_download(download)
+
+    # Verify all downloads exist
+    downloads = database.list_downloads()
+    assert len(downloads) == 3
+
+    # Delete first two downloads
+    deleted = database.delete_downloads([1, 2])
+    assert deleted == 2
+
+    # Verify only the third remains
+    downloads = database.list_downloads()
+    assert len(downloads) == 1
+    assert downloads[0].id == 3
+
+    # Verify chunks for deleted downloads are gone (ON DELETE CASCADE)
+    conn = database.connection
+    chunk_count = conn.execute(
+        "SELECT COUNT(*) FROM chunks WHERE download_id IN (1, 2)"
+    ).fetchone()[0]
+    assert chunk_count == 0
+
+    database.close()
+
+
+def test_delete_downloads_empty_list(tmp_path: Path) -> None:
+    """Test deleting an empty list of IDs returns 0."""
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+
+    deleted = database.delete_downloads([])
+    assert deleted == 0
+
+    database.close()
+
+
+def test_delete_downloads_nonexistent_ids(tmp_path: Path) -> None:
+    """Test deleting non-existent IDs is handled gracefully."""
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+
+    deleted = database.delete_downloads([999, 1000])
+    assert deleted == 0
+
+    database.close()
+
+
+def test_delete_all_downloads_including_pending(tmp_path: Path) -> None:
+    """Test deleting all downloads including pending, downloading, paused states."""
+    database = DownloadDatabase(tmp_path / "downloads.db")
+    database.connect()
+
+    # Create downloads in various states
+    statuses = [
+        DownloadStatus.PENDING,
+        DownloadStatus.DOWNLOADING,
+        DownloadStatus.VERIFYING,
+        DownloadStatus.VERIFIED,
+        DownloadStatus.PAUSED,
+        DownloadStatus.COMPLETED,
+        DownloadStatus.FAILED,
+        DownloadStatus.CANCELLED,
+    ]
+
+    for i, status in enumerate(statuses, 1):
+        download = make_download(i)
+        download.status = status
+        database.add_download(download)
+
+    # Verify all downloads exist
+    downloads = database.list_downloads()
+    assert len(downloads) == len(statuses)
+
+    # Delete ALL download IDs
+    all_ids = list(range(1, len(statuses) + 1))
+    deleted = database.delete_downloads(all_ids)
+    assert deleted == len(statuses)
+
+    # Verify all downloads are gone
+    downloads = database.list_downloads()
+    assert len(downloads) == 0
+
+    database.close()
+
+
+class TestAnOverFullRecord:
+    """#35: a row with more downloaded bytes than its total (a verify of a file
+    larger than its download wrote one) broke the model's rule, so reading it
+    failed, and with it every list: list, flush and the app failed for every
+    download, not only that one."""
+
+    @pytest.fixture
+    def database(self, tmp_path: Path):
+        """Downloads 1, 2 and 3 of 1,024 bytes; 2's row holds 1,030."""
+        database = DownloadDatabase(tmp_path / "downloads.db")
+        database.connect()
+        for download_id in (1, 2, 3):
+            database.add_download(make_download(download_id))
+        database.connection.execute(
+            "UPDATE downloads SET downloaded_bytes = 1030 WHERE id = 2"
+        )
+        database.connection.commit()
+        yield database
+        database.close()
+
+    @staticmethod
+    def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "forgedl.database" and record.levelno == logging.WARNING
+        ]
+
+    def test_the_list_returns_every_record_and_shows_it_capped(
+        self, database: DownloadDatabase, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="forgedl.database"):
+            downloads = database.list_downloads()
+
+        assert sorted(d.id for d in downloads) == [1, 2, 3]
+        capped = next(d for d in downloads if d.id == 2)
+        assert (capped.downloaded_bytes, capped.total_bytes) == (1024, 1024)
+        assert [d.downloaded_bytes for d in downloads if d.id != 2] == [512, 512]
+        assert self._warnings(caplog) == [
+            "Download 2: its record holds 1030 downloaded bytes, more than its "
+            "total of 1024; it is read with 1024"
+        ]
+
+    def test_every_read_takes_it_and_logs_it_once(
+        self, database: DownloadDatabase, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="forgedl.database"):
+            database.list_downloads()
+            assert database.get_download(2).downloaded_bytes == 1024
+            recovered = database.recover_interrupted_downloads()
+            database.list_downloads()
+
+        assert sorted(d.id for d in recovered) == [1, 2, 3]
+        assert len(self._warnings(caplog)) == 1
+
+    def test_the_next_write_puts_the_row_right(self, database: DownloadDatabase) -> None:
+        database.update_download(database.get_download(2))
+
+        row = database.connection.execute(
+            "SELECT downloaded_bytes, total_bytes FROM downloads WHERE id = 2"
+        ).fetchone()
+        assert (row["downloaded_bytes"], row["total_bytes"]) == (1024, 1024)

@@ -1,4 +1,4 @@
-"""Immutable download state + thread-safe pub/sub bus.
+"""Immutable download state + the app's pub/sub bus.
 
 The command interface and the dashboard renderer must both see a consistent
 view of the downloads without ever mutating shared objects. This module
@@ -8,11 +8,15 @@ provides:
   downloads. Nothing in here changes once built; rendering and commands both
   receive references to a snapshot and read from it.
 - :class:`AppSnapshotBuilder` -- a single-writer helper that produces new
-  snapshots from IPC/telemetry updates.
+  snapshots from the service's event stream.
 - :class:`AppState` -- the process-owned state. It holds the current
-  :class:`AppSnapshot` under a lock and notifies subscribers whenever a new
-  snapshot is published. Producers never touch the renderer; the renderer
-  never touches IPC/telemetry.
+  :class:`AppSnapshot` and notifies subscribers whenever a new snapshot is
+  published. Producers never touch the renderer; the renderer never touches
+  the service.
+
+The app runs on one asyncio loop (prompt_toolkit's), and the state is changed
+only there: by the producer's stream task (:mod:`forgedl.interactive.producer`).
+No thread shares it, so it needs no lock.
 
 The command-input UI state (buffer, history, cursor) lives in
 :mod:`forgedl.interactive.command_interface`; it is intentionally kept
@@ -21,11 +25,13 @@ separate from this dashboard state.
 
 from __future__ import annotations
 
-import threading
-import time
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Optional
+
+from ..service.events import DownloadState
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -40,24 +46,20 @@ class DownloadView:
     output_path: str
     status: str
     downloaded_bytes: int
-    total_bytes: Optional[int]
-    error: Optional[str]
+    total_bytes: int | None
+    error: str | None
     progress: float
     speed_bytes_per_sec: float = 0.0
     created_at: float = field(default=0.0)
     updated_at: float = field(default=0.0)
     chunks: tuple[ChunkView, ...] = ()
-    # Aggregate chunk counts (completed = COMPLETED or VERIFIED), from
-    # the payload when available and derived from the chunk list otherwise.
-    completed_chunks: int = 0
-    total_chunks: int = 0
 
     @property
     def filename(self) -> str:
         return self.output_path.rsplit("/", 1)[-1] if self.output_path else ""
 
     @property
-    def remaining_bytes(self) -> Optional[int]:
+    def remaining_bytes(self) -> int | None:
         if self.total_bytes is None:
             return None
         return max(0, self.total_bytes - self.downloaded_bytes)
@@ -73,16 +75,17 @@ class ChunkView:
     downloaded_bytes: int
     status: str
     retries: int = 0
-    error: Optional[str] = None
+    error: str | None = None
 
 
 @dataclass(frozen=True)
 class ConnectionStatus:
-    """Service/telemetry connectivity snapshot."""
+    """Whether the app holds a live stream from the service, and why not;
+    ``service_stopping`` when the stream says a stop waits."""
 
     service_connected: bool = False
-    telemetry_connected: bool = False
-    last_error: Optional[str] = None
+    last_error: str | None = None
+    service_stopping: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,7 +101,7 @@ class AppSnapshot:
     downloads: tuple[DownloadView, ...] = ()
     connection: ConnectionStatus = field(default_factory=ConnectionStatus)
 
-    def download(self, download_id: int) -> Optional[DownloadView]:
+    def download(self, download_id: int) -> DownloadView | None:
         for dl in self.downloads:
             if dl.id == download_id:
                 return dl
@@ -113,70 +116,50 @@ class AppSnapshot:
 # Builder (single writer of snapshots)
 # ---------------------------------------------------------------------------
 class AppSnapshotBuilder:
-    """Builds new :class:`AppSnapshot` instances from raw update dicts.
+    """Builds new :class:`AppSnapshot` instances from the event stream.
 
-    The builder merges ``list``/``telemetry`` update payloads into a fresh
-    ``AppSnapshot``. It is intentionally pure with respect to global state: it
-    returns a new snapshot and lets :class:`AppState` decide when to publish it.
+    It is intentionally pure with respect to global state: it returns a new
+    snapshot and lets :class:`AppState` decide when to publish it.
     """
 
     @staticmethod
-    def from_list_payload(payload: dict) -> AppSnapshot:
-        """Build a snapshot from an ``LIST_DOWNLOADS`` response payload."""
-        downloads = _downloads_from_dicts(payload.get("downloads", []))
-        return AppSnapshot(downloads=downloads)
-
-    @staticmethod
-    def from_telemetry_payload(payload: dict) -> AppSnapshot:
-        """Build a snapshot from a telemetry ``snapshot`` payload."""
-        downloads = _downloads_from_dicts(payload.get("downloads", []))
-        return AppSnapshot(downloads=downloads)
-
-    @staticmethod
-    def from_downloads_dicts(downloads: list[dict]) -> AppSnapshot:
-        """Build a snapshot directly from a list of download dicts."""
-        return AppSnapshot(downloads=_downloads_from_dicts(downloads))
-
-
-def _downloads_from_dicts(downloads: list[dict]) -> tuple[DownloadView, ...]:
-    views: list[DownloadView] = []
-    for dl in downloads:
-        chunk_dicts = dl.get("chunks", []) or []
-        chunks: list[ChunkView] = []
-        for c in chunk_dicts:
-            chunks.append(
-                ChunkView(
-                    id=c.get("id", 0),
-                    start_byte=c.get("start_byte", 0),
-                    end_byte=c.get("end_byte", 0),
-                    downloaded_bytes=c.get("downloaded_bytes", 0),
-                    status=c.get("status", "pending"),
-                    retries=c.get("retries", 0),
-                    error=c.get("error"),
-                )
-            )
-        views.append(
-            DownloadView(
-                id=dl.get("id", 0),
-                url=dl.get("url", ""),
-                output_path=dl.get("output_path", ""),
-                status=dl.get("status", "pending"),
-                downloaded_bytes=dl.get("downloaded_bytes", 0),
-                total_bytes=dl.get("total_bytes"),
-                error=dl.get("error"),
-                progress=dl.get("progress", 0.0),
-                speed_bytes_per_sec=dl.get("speed_bytes_per_sec", 0.0),
-                created_at=dl.get("created_at", 0.0),
-                updated_at=dl.get("updated_at", 0.0),
-                chunks=tuple(chunks),
-                completed_chunks=dl.get(
-                    "completed_chunks",
-                    sum(1 for c in chunks if c.status in ("completed", "verified")),
-                ),
-                total_chunks=dl.get("total_chunks", len(chunks)),
-            )
+    def from_stream(
+        downloads: Iterable[DownloadState],
+        connection: ConnectionStatus | None = None,
+    ) -> AppSnapshot:
+        """Build a snapshot from the stream's downloads (in the given order)."""
+        return AppSnapshot(
+            downloads=tuple(_view(d) for d in downloads),
+            connection=connection or ConnectionStatus(),
         )
-    return tuple(views)
+
+
+def _view(download: DownloadState) -> DownloadView:
+    return DownloadView(
+        id=download.id,
+        url=download.url,
+        output_path=download.output_path,
+        status=download.status,
+        downloaded_bytes=download.downloaded_bytes,
+        total_bytes=download.total_bytes,
+        error=download.error,
+        progress=download.progress,
+        speed_bytes_per_sec=download.speed_bytes_per_sec,
+        created_at=download.created_at,
+        updated_at=download.updated_at,
+        chunks=tuple(
+            ChunkView(
+                id=c.id,
+                start_byte=c.start_byte,
+                end_byte=c.end_byte,
+                downloaded_bytes=c.downloaded_bytes,
+                status=c.status,
+                retries=c.retries,
+                error=c.error,
+            )
+            for c in download.chunks
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -190,23 +173,22 @@ class CommandFeedback:
     """
 
     text: str
-    style: Optional[str] = None
+    style: str | None = None
 
 
 # ---------------------------------------------------------------------------
 # AppState -- the owner of the current snapshot + pub/sub bus
 # ---------------------------------------------------------------------------
 class AppState:
-    """Process-owned current snapshot + thread-safe subscriber bus.
+    """Process-owned current snapshot + subscriber bus, used on the app's loop.
 
-    A producer (IPC/telemetry) calls :meth:`publish` with a new snapshot; the
+    A producer (the service's stream) calls :meth:`publish` with a new snapshot; the
     renderer subscribes via :meth:`subscribe` and gets a callback with the new
     snapshot. The renderer never calls into IPC. Commands and rendering both
-    read :meth:`snapshot`.
+    read :meth:`snapshot`. Every call is made on the app's one loop.
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
         self._snapshot: AppSnapshot = AppSnapshot()
         self._subscribers: list[Callable[[AppSnapshot], None]] = []
         self._next_seq = 0
@@ -215,22 +197,18 @@ class AppState:
     @property
     def snapshot(self) -> AppSnapshot:
         """Return the current immutable snapshot."""
-        with self._lock:
-            return self._snapshot
+        return self._snapshot
 
     def subscribe(self, callback: Callable[[AppSnapshot], None]) -> None:
         """Register a render callback invoked on every new snapshot."""
-        with self._lock:
-            self._subscribers.append(callback)
-            # Deliver the latest snapshot immediately so the first render is
-            # up to date even before the next producer update.
-            last = self._snapshot
-        callback(last)
+        self._subscribers.append(callback)
+        # Deliver the latest snapshot immediately so the first render is up to
+        # date even before the next producer update.
+        callback(self._snapshot)
 
     def unsubscribe(self, callback: Callable[[AppSnapshot], None]) -> None:
-        with self._lock:
-            if callback in self._subscribers:
-                self._subscribers.remove(callback)
+        if callback in self._subscribers:
+            self._subscribers.remove(callback)
 
     # -- producers -------------------------------------------------------
     def publish(self, snapshot: AppSnapshot) -> AppSnapshot:
@@ -238,36 +216,27 @@ class AppState:
 
         Returns the snapshot that was stored (may be the same object).
         """
-        with self._lock:
-            self._snapshot = snapshot
-            self._next_seq += 1
-            subscribers = list(self._subscribers)
-        for cb in subscribers:
+        self._snapshot = snapshot
+        self._next_seq += 1
+        self._notify(snapshot)
+        return snapshot
+
+    def set_connection(self, *, service_connected: bool,
+                       last_error: str | None = None) -> None:
+        """Publish a snapshot that only changes the connection status."""
+        self._snapshot = AppSnapshot(
+            downloads=self._snapshot.downloads,
+            connection=ConnectionStatus(
+                service_connected=service_connected,
+                last_error=last_error,
+            ),
+        )
+        self._notify(self._snapshot)
+
+    def _notify(self, snapshot: AppSnapshot) -> None:
+        for cb in list(self._subscribers):
             try:
                 cb(snapshot)
             except Exception:
                 # A bad subscriber must never break the producer.
-                pass
-        return snapshot
-
-    def set_connection(self, *, service_connected: bool,
-                       telemetry_connected: bool,
-                       last_error: Optional[str] = None) -> None:
-        """Publish a snapshot that only changes the connection status."""
-        with self._lock:
-            current = self._snapshot
-            new = AppSnapshot(
-                downloads=current.downloads,
-                connection=ConnectionStatus(
-                    service_connected=service_connected,
-                    telemetry_connected=telemetry_connected,
-                    last_error=last_error,
-                ),
-            )
-            self._snapshot = new
-            subscribers = list(self._subscribers)
-        for cb in subscribers:
-            try:
-                cb(new)
-            except Exception:
-                pass
+                logger.exception("A subscriber to the app's state failed")

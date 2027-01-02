@@ -15,23 +15,22 @@ Compatible with:
 from __future__ import annotations
 
 import os
-from typing import Optional
 
-from rich.style import Style
 from rich.console import Console
+from rich.style import Style
 from rich.theme import Theme
 
 
-def _supports_true_color(console: Optional[Console] = None) -> bool:
+def _supports_true_color(console: Console | None = None) -> bool:
     """Check if the terminal supports true color."""
     # Check NO_COLOR environment variable
     if os.environ.get("NO_COLOR") is not None:
         return False
-
+    
     # If we have a console, use its detection
     if console is not None:
         return console.is_terminal and console.encoding is not None
-
+    
     # Default to true color when checking manually
     return True
 
@@ -49,11 +48,11 @@ COLORS = {
     "primary_text": "bright_white",
     "secondary_text": "bright_black",
     "muted_text": "grey70",
-
+    
     # Headers and titles
     "title": "bright_cyan",
     "heading": "bright_white",
-
+    
     # Status colors for downloads
     "downloading": "bright_green",
     "completed": "green",
@@ -64,36 +63,36 @@ COLORS = {
     "pending": "bright_blue",
     "queued": "magenta",
     "verifying": "blue",
-
+    
     # Command interface
     "command_prompt": "bright_green",
     "command_input": "bright_white",
-
+    
     # Message colors
     "success": "green",
     "warning": "yellow",
     "error": "red",
-
+    
     # Interactive elements
     "border": "grey50",
     "selected": "bright_white",
-
+    
     # Speed and progress
     "speed": "bright_cyan",
     "eta": "bright_yellow",
-
+    
     # Service status
     "running": "green",
     "stopped": "red",
 }
 
 
-def get_theme(console: Optional[Console] = None) -> Theme:
+def get_theme(console: Console | None = None) -> Theme:
     """Create a Rich Theme with semantic styles.
-
+    
     Args:
         console: Optional console to check for color support
-
+        
     Returns:
         A Rich Theme object with all semantic styles defined
     """
@@ -114,7 +113,7 @@ def get_theme(console: Optional[Console] = None) -> Theme:
             "error": Style(),
             "warning": Style(),
         })
-
+    
     # Build styles from the semantic color mapping
     styles = {
         # Text styles
@@ -123,7 +122,7 @@ def get_theme(console: Optional[Console] = None) -> Theme:
         "primary": Style(color="bright_white"),
         "secondary": Style(color="bright_black"),
         "muted": Style(color="grey70"),
-
+        
         # Status styles for downloads
         "status_downloading": Style(color="bright_green"),
         "status_completed": Style(color="green"),
@@ -134,36 +133,36 @@ def get_theme(console: Optional[Console] = None) -> Theme:
         "status_pending": Style(color="bright_blue"),
         "status_queued": Style(color="magenta"),
         "status_verifying": Style(color="blue"),
-
+        
         # Command interface
         "prompt": Style(color="bright_green", bold=True),
         "input": Style(color="bright_white"),
-
+        
         # Message styles
         "success": Style(color="green"),
         "warning": Style(color="yellow", bold=True),
         "error": Style(color="red", bold=True),
-
+        
         # Border styles
         "border": Style(color="grey50"),
         "selected": Style(color="bright_white", bold=True),
-
+        
         # Progress styles
         "progress": Style(color="bright_green"),
         "speed": Style(color="bright_cyan"),
         "eta": Style(color="bright_yellow"),
-
+        
         # Service status
         "running": Style(color="green"),
         "stopped": Style(color="red"),
     }
-
+    
     return Theme(styles)
 
 
 def get_status_style(status: str) -> Style:
     """Get the style for a download status.
-
+    
     Uses semantic colors where:
     - Bright green = downloading in progress
     - Green = completed successfully
@@ -188,12 +187,12 @@ def get_status_style(status: str) -> Style:
 
 def get_progress_bar_colors(status: str) -> tuple[Style, Style]:
     """Get progress bar colors for a download status.
-
+    
     Returns (completed_style, remaining_style) tuple.
     """
     # Use a dark grey for the remaining portion for visibility against dark bg
     remaining_style = Style(color="grey15")  # Very dark grey for remaining
-
+    
     if status == "completed":
         return Style(color="green"), remaining_style
     elif status == "paused":
@@ -214,10 +213,10 @@ def is_high_contrast_mode() -> bool:
 
 def get_console_style(use_theme: bool = True) -> Console:
     """Get a Console with appropriate theme settings.
-
+    
     Args:
         use_theme: Whether to apply the semantic theme
-
+        
     Returns:
         Configured Console instance
     """

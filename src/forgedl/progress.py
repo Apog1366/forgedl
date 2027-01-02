@@ -1,9 +1,12 @@
 """Progress tracking infrastructure for Forge-DL."""
 
-from collections import deque
-from dataclasses import dataclass
-from typing import Callable, Optional
+import logging
 import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -14,7 +17,7 @@ class DownloadProgress:
     url: str
     filename: str
     downloaded_bytes: int
-    total_bytes: Optional[int]
+    total_bytes: int | None
     status: str
     percentage: float
     speed_bytes_per_sec: float
@@ -40,7 +43,7 @@ class ChunkProgress:
     downloaded_bytes: int
     status: str
     retries: int
-    error: Optional[str]
+    error: str | None
     percentage: float
 
     def __post_init__(self) -> None:
@@ -59,14 +62,18 @@ class ChunkProgress:
 
 
 class ProgressCallbacks:
-    """Callbacks for progress notifications."""
+    """Callbacks for progress notifications.
+
+    A callback that raises does not stop the download that called it: its
+    error is logged with its traceback, and the download goes on.
+    """
 
     def __init__(
         self,
-        on_download_progress: Optional[Callable[[DownloadProgress], None]] = None,
-        on_download_complete: Optional[Callable[[int], None]] = None,
-        on_download_error: Optional[Callable[[int, str], None]] = None,
-        on_chunk_progress: Optional[Callable[[int, ChunkProgress], None]] = None,
+        on_download_progress: Callable[[DownloadProgress], None] | None = None,
+        on_download_complete: Callable[[int], None] | None = None,
+        on_download_error: Callable[[int, str], None] | None = None,
+        on_chunk_progress: Callable[[int, ChunkProgress], None] | None = None,
     ) -> None:
         self._on_download_progress = on_download_progress
         self._on_download_complete = on_download_complete
@@ -79,7 +86,10 @@ class ProgressCallbacks:
             try:
                 self._on_download_progress(progress)
             except Exception:
-                pass  # Don't propagate callback exceptions
+                logger.exception(
+                    "The progress callback failed for download %s",
+                    progress.download_id,
+                )
 
     def on_download_complete(self, download_id: int) -> None:
         """Called when download completes."""
@@ -87,7 +97,9 @@ class ProgressCallbacks:
             try:
                 self._on_download_complete(download_id)
             except Exception:
-                pass  # Don't propagate callback exceptions
+                logger.exception(
+                    "The completion callback failed for download %s", download_id
+                )
 
     def on_download_error(self, download_id: int, error: str) -> None:
         """Called when download errors."""
@@ -95,7 +107,9 @@ class ProgressCallbacks:
             try:
                 self._on_download_error(download_id, error)
             except Exception:
-                pass  # Don't propagate callback exceptions
+                logger.exception(
+                    "The error callback failed for download %s", download_id
+                )
 
     def on_chunk_progress(self, download_id: int, progress: ChunkProgress) -> None:
         """Called when chunk progress updates."""
@@ -103,98 +117,86 @@ class ProgressCallbacks:
             try:
                 self._on_chunk_progress(download_id, progress)
             except Exception:
-                pass  # Don't propagate callback exceptions
+                logger.exception(
+                    "The chunk progress callback failed for download %s, chunk %s",
+                    download_id,
+                    progress.chunk_id,
+                )
 
 
 class SpeedCalculator:
-    """Calculates download speed using a rolling time window.
+    """Calculates smoothed download speed using a rolling window."""
 
-    Instead of reporting an instantaneous rate that is highly sensitive to
-    momentary network jitter, the calculator keeps a rolling window of
-    (timestamp, cumulative_bytes) samples and reports the average throughput
-    over the window. This smooths short-term fluctuations while still
-    reflecting actual transfer speed.
-    """
-
-    def __init__(self, window_size: float = 1.0):
+    def __init__(self, window_size: int = 50, alpha: float = 0.3):
         """
         Initialize speed calculator.
 
         Args:
-            window_size: Rolling window duration in seconds for the speed
-                calculation. Defaults to 1.0 second.
+            window_size: Number of measurements to keep for speed calculation.
+            alpha: Smoothing factor for exponential moving average (0 < alpha < 1).
         """
         self._window_size = window_size
+        self._alpha = alpha
         self._history: dict[int, deque[tuple[float, int]]] = {}  # download_id -> deque of (time, bytes)
+        self._last_speed: dict[int, float] = {}
 
     def record(self, download_id: int, downloaded_bytes: int) -> float:
         """
-        Record a measurement and return the current average speed.
+        Record a measurement and return the current smoothed speed.
 
-        The speed is computed as the average bytes-per-second over the rolling
-        window: (current_bytes - oldest_bytes) / (current_time - oldest_time),
-        where only samples within the window are considered.
+        Uses exponential moving average for responsive but stable readings.
 
         Args:
             download_id: The download identifier.
             downloaded_bytes: Current total downloaded bytes.
 
         Returns:
-            Average speed in bytes/sec over the rolling window.
+            Smoothed speed in bytes/sec.
         """
         now = time.monotonic()
 
         if download_id not in self._history:
-            self._history[download_id] = deque()
+            self._history[download_id] = deque(maxlen=self._window_size)
 
         history = self._history[download_id]
+
+        if not history:
+            speed = 0.0
+        else:
+            # Get the last recorded value
+            last_time, last_bytes = history[-1]
+
+            # Calculate time delta
+            time_delta = now - last_time
+
+            if time_delta > 0:
+                bytes_delta = downloaded_bytes - last_bytes
+                # Only count positive deltas (actual downloads)
+                instant_speed = max(0.0, bytes_delta) / time_delta
+
+                # Apply exponential moving average for smoothness
+                last_smoothed = self._last_speed.get(download_id, instant_speed)
+                smoothed = self._alpha * instant_speed + (1 - self._alpha) * last_smoothed
+                self._last_speed[download_id] = smoothed
+                speed = smoothed
+            else:
+                speed = 0.0
+
+        # Store current measurement
         history.append((now, downloaded_bytes))
 
-        # Evict samples that fell outside the window. A sample exactly at
-        # ``now - window_size`` is still within the window.
-        cutoff = now - self._window_size
-        while history and history[0][0] < cutoff:
-            history.popleft()
-
-        if len(history) < 2:
-            return 0.0
-
-        oldest_time, oldest_bytes = history[0]
-        time_delta = now - oldest_time
-        if time_delta <= 0:
-            return 0.0
-
-        bytes_delta = downloaded_bytes - oldest_bytes
-        if bytes_delta < 0:
-            # Bytes regressed (e.g. resume from a smaller file); do not
-            # report negative speed.
-            bytes_delta = 0
-
-        return bytes_delta / time_delta
-
-
-# Minimum interval between progress events for the same download. Throttling
-# prevents a flood of 64 KB chunk reports from overwhelming the event bus and
-# keeps the rolling speed window fed with meaningful samples rather than
-# tiny, jitter-prone deltas.
-_PROGRESS_MIN_INTERVAL = 0.1
+        return speed
 
 
 class ProgressTracker:
     """Tracks download and chunk progress."""
 
-    def __init__(self, callbacks: Optional[ProgressCallbacks] = None) -> None:
+    def __init__(self, callbacks: ProgressCallbacks | None = None) -> None:
         self._callbacks = callbacks or ProgressCallbacks()
         self._downloads: dict[int, dict] = {}
         self._chunks: dict[int, dict] = {}
         self._start_times: dict[int, float] = {}
         self._last_updates: dict[int, float] = {}
-        # Last time a progress event was dispatched per download, used for
-        # throttling.
-        self._last_report_time: dict[int, float] = {}
-        # Last time a chunk progress event was dispatched per
-        # (download_id, chunk_id), used for throttling chunk reports.
-        self._last_chunk_report_time: dict[tuple[int, int], float] = {}
         self._speed_calculator = SpeedCalculator()
 
     def start(self) -> None:
@@ -207,16 +209,10 @@ class ProgressTracker:
         url: str,
         filename: str,
         downloaded_bytes: int,
-        total_bytes: Optional[int],
+        total_bytes: int | None,
         status: str,
-        force: bool = False,
     ) -> None:
-        """Update download progress with rolling window speed calculation.
-
-        Progress events are throttled to ``_PROGRESS_MIN_INTERVAL`` seconds per
-        download unless ``force`` is ``True``, which is used for the final
-        report when a download completes or pauses.
-        """
+        """Update download progress with rolling window speed calculation."""
         now = time.monotonic()
 
         # Store or update download state
@@ -235,15 +231,6 @@ class ProgressTracker:
             self._downloads[download_id]["status"] = status
 
         self._last_updates[download_id] = now
-
-        # Throttle progress reports unless forced. The first report for a
-        # download is always dispatched (last_report == 0.0 means "never
-        # reported yet").
-        if not force:
-            last_report = self._last_report_time.get(download_id, 0.0)
-            if last_report > 0.0 and now - last_report < _PROGRESS_MIN_INTERVAL:
-                return
-        self._last_report_time[download_id] = now
 
         # Calculate percentage
         download_state = self._downloads[download_id]
@@ -279,25 +266,9 @@ class ProgressTracker:
         downloaded_bytes: int,
         status: str,
         retries: int,
-        error: Optional[str],
-        force: bool = False,
+        error: str | None,
     ) -> None:
-        """Update chunk progress.
-
-        Progress events are throttled to ``_PROGRESS_MIN_INTERVAL``
-        seconds per (download, chunk) unless ``force`` is ``True``,
-        which is used for terminal chunk states.
-        """
-        now = time.monotonic()
-
-        # Throttle chunk progress reports unless forced.
-        key = (download_id, chunk_id)
-        if not force:
-            last_report = self._last_chunk_report_time.get(key, 0.0)
-            if last_report > 0.0 and now - last_report < _PROGRESS_MIN_INTERVAL:
-                return
-        self._last_chunk_report_time[key] = now
-
+        """Update chunk progress."""
         # Calculate percentage
         chunk_size = end_byte - start_byte
         if chunk_size > 0:

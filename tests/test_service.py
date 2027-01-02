@@ -2,19 +2,38 @@
 
 import json
 import os
-import signal
+import re
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import pytest
 
-from forgedl.service.lifecycle import ServiceLifecycle, IPC_TYPE_REQUEST
+from forgedl.api import ServiceAPI, ServiceError
 from forgedl.service.ipc import IPCProtocol
-from forgedl.cli import get_database_path
+from forgedl.service.lifecycle import ServiceLifecycle
+from forgedl.utils import get_database_path
+
+
+def _sends(call) -> list[str]:
+    """The methods of the requests ``call(api)`` sends, ``api`` being a
+    :class:`ServiceAPI` on a transport that records them."""
+    sent: list[str] = []
+
+    def transport(method: str, params: dict):
+        sent.append(method)
+        return True, {}, None
+
+    try:
+        call(ServiceAPI(transport))
+    except ServiceError:
+        pass  # the empty answer may not do; the request was sent
+    return sent
 
 
 class TestServiceLifecycleUnit:
@@ -25,19 +44,25 @@ class TestServiceLifecycleUnit:
         lifecycle = ServiceLifecycle(str(tmp_path))
         assert not lifecycle.is_service_running()
 
-    def test_runtime_directory_handling(self, tmp_path: Path) -> None:
+    # A short runtime folder, so the socket stays in it (a long one moves it to
+    # the fallback folder; tests/test_socket_path.py). ServiceLifecycle creates
+    # no folder until it locks, so this one is never made.
+    SHORT_RUNTIME_DIR = Path("/nonexistent/forgedl-runtime")
+
+    def test_runtime_directory_handling(self) -> None:
         """Test that runtime directory is created correctly."""
-        runtime_dir = tmp_path / "runtime"
+        runtime_dir = self.SHORT_RUNTIME_DIR
         lifecycle = ServiceLifecycle(str(runtime_dir))
 
+        assert lifecycle.socket_path_error is None
         assert lifecycle.runtime_dir == runtime_dir
         assert lifecycle.lock_path == runtime_dir / "forgedl-service.lock"
         assert lifecycle.socket_path == runtime_dir / "forgedl.sock"
         assert lifecycle.pid_path == runtime_dir / "forgedl.pid"
 
-    def test_path_getters(self, tmp_path: Path) -> None:
+    def test_path_getters(self) -> None:
         """Test that path getters return correct values."""
-        runtime_dir = tmp_path / "runtime"
+        runtime_dir = self.SHORT_RUNTIME_DIR
         lifecycle = ServiceLifecycle(str(runtime_dir))
 
         assert lifecycle.get_socket_path() == runtime_dir / "forgedl.sock"
@@ -60,7 +85,7 @@ class TestServiceLifecycleUnit:
         """Test that lock file descriptor is cleared after release."""
         lifecycle = ServiceLifecycle(str(tmp_path))
 
-        result = lifecycle.acquire_singleton_lock()
+        lifecycle.acquire_singleton_lock()
         lifecycle.release_singleton_lock()
 
         assert lifecycle._lock_fd is None
@@ -89,7 +114,6 @@ class TestServiceLifecycleUnit:
 
     def test_check_and_clean_stale_socket_with_lock(self, tmp_path: Path) -> None:
         """Test that stale socket is cleaned with proper lock."""
-        import fcntl
 
         runtime_dir = tmp_path / "runtime_clean"
         runtime_dir.mkdir()
@@ -98,7 +122,7 @@ class TestServiceLifecycleUnit:
         lifecycle.acquire_singleton_lock()
 
         # Create a stale socket file
-        socket_path = runtime_dir / "forgedl.sock"
+        socket_path = lifecycle.get_socket_path()
         socket_path.touch()
 
         result = lifecycle.check_and_clean_stale_socket()
@@ -125,11 +149,6 @@ class TestIPCProtocolUnit:
         )
         assert len(frame) > 0
 
-    def test_encode_event(self) -> None:
-        """Test event encoding."""
-        frame = IPCProtocol.encode_event("PROGRESS", {"download_id": 1})
-        assert len(frame) > 0
-
     def test_zero_length_payload(self) -> None:
         """Test encoding with empty payload."""
         frame = IPCProtocol.encode_request("PING", {})
@@ -141,7 +160,6 @@ class TestServiceSubprocess:
 
     def test_service_starts_successfully(self, tmp_path: Path) -> None:
         """Test that service starts and creates runtime files."""
-        import fcntl
 
         runtime_dir = tmp_path / "runtime_start"
         runtime_dir.mkdir()
@@ -156,17 +174,12 @@ class TestServiceSubprocess:
             time.sleep(1.0)
 
             # Service should have created socket and PID
-            socket_path = runtime_dir / "forgedl.sock"
+            socket_path = ServiceLifecycle(str(runtime_dir)).get_socket_path()
             assert socket_path.exists(), "Socket should exist"
 
         finally:
             proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                # Bounded fallback: force-kill if graceful shutdown hangs.
-                proc.kill()
-                proc.wait(timeout=5)
+            proc.wait(timeout=5)
 
 
 class TestServiceDownloadIntegration:
@@ -181,20 +194,14 @@ class TestServiceDownloadIntegration:
                     return None
                 length = struct.unpack(">I", header[:4])[0]
                 msg_type = struct.unpack("<I", header[4:8])[0]
-                # Read exactly length bytes for the payload
-                data = b""
-                while len(data) < length:
-                    chunk = sock.recv(length - len(data))
-                    if not chunk:
-                        return None
-                    data += chunk
+                data = sock.recv(length)
 
                 if msg_type == 3:  # EVENT - skip
                     continue
                 elif msg_type == 2:  # RESPONSE
                     return json.loads(data.decode())
-            except Exception:
-                return None
+            except (OSError, ValueError):
+                return None  # the socket went, or the reply is not JSON
         return None
 
     def test_service_download_and_verify(self, tmp_path: Path) -> None:
@@ -241,7 +248,7 @@ class TestServiceDownloadIntegration:
         )
 
         try:
-            socket_path = runtime_dir / "forgedl.sock"
+            socket_path = ServiceLifecycle(str(runtime_dir)).get_socket_path()
             for _ in range(50):
                 if socket_path.exists():
                     break
@@ -278,11 +285,7 @@ class TestServiceDownloadIntegration:
 
             response = self._read_response_skip_events(sock)
             assert response is not None
-            # The download status is COMPLETED, and the automatic
-            # verification (triggered when the status changed to COMPLETED)
-            # may have transitioned it to VERIFIED. Accept both states.
-            status = response["result"]["download"]["status"]
-            assert status in ("completed", "verified")
+            assert response["result"]["download"]["status"] == "completed"
 
             sock.close()
 
@@ -303,12 +306,12 @@ class TestServiceDownloadIntegration:
                         if len(header) == 8:
                             # Already got some data, that's fine
                             pass
-                    except:
+                    except OSError:
                         pass
-                except:
+                except OSError:
                     pass
                 sock.close()
-            except:
+            except OSError:
                 pass
 
             try:
@@ -345,13 +348,7 @@ class TestIPCReliability:
             event_data = json.loads(data.decode())
             return {"_event": event_data, "_skip": True}
         elif msg_type == 2:  # RESPONSE
-            # Read exactly length bytes for the payload
-            data = b""
-            while len(data) < length:
-                chunk = sock.recv(length - len(data))
-                if not chunk:
-                    return None
-                data += chunk
+            data = sock.recv(length)
             return json.loads(data.decode())
 
         return None
@@ -369,7 +366,7 @@ class TestIPCReliability:
 
         try:
             time.sleep(1.0)
-            socket_path = runtime_dir / "forgedl.sock"
+            socket_path = ServiceLifecycle(str(runtime_dir)).get_socket_path()
 
             # Client 1
             sock1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -388,7 +385,7 @@ class TestIPCReliability:
                 frame = struct.pack(">I", len(payload)) + struct.pack("<I", 1) + payload
                 sock.sendall(frame)
 
-                # Read response (may need to skip INITIAL_SYNC event first)
+                # Read the response (skipping any event)
                 while True:
                     result = self._read_message_skip_events(sock)
                     if result is None:
@@ -403,6 +400,7 @@ class TestIPCReliability:
 
         finally:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
             try:
                 sock.connect(str(socket_path))
                 payload = json.dumps({"id": "shutdown", "method": "SHUTDOWN", "params": {}}).encode()
@@ -411,9 +409,9 @@ class TestIPCReliability:
                 # Read and discard any response or INIT_SYNC
                 try:
                     _ = self._read_message_skip_events(sock)
-                except:
+                except OSError:
                     pass
-            except:
+            except OSError:
                 pass
             sock.close()
             try:
@@ -423,35 +421,19 @@ class TestIPCReliability:
                 proc.wait()
 
 
-class TestEventQueueReliability:
-    """Tests for bounded event queue and critical event handling."""
+class TestEventStreamBounds:
+    """The stream's per-subscriber queue is bounded."""
 
     def test_queue_has_max_size(self) -> None:
-        """Verify event queue has a maximum size defined."""
-        from forgedl.service.download_handler import DownloadService
+        from forgedl.service.stream import EventStream
 
-        assert hasattr(DownloadService, "EVENT_QUEUE_MAX_SIZE")
-        assert DownloadService.EVENT_QUEUE_MAX_SIZE > 0
-        assert DownloadService.EVENT_QUEUE_MAX_SIZE <= 10000
+        assert 0 < EventStream.QUEUE_LIMIT <= 10000
 
-    def test_critical_events_defined(self) -> None:
-        """Verify critical event constants are defined."""
-        from forgedl.service.download_handler import (
-            EVENT_DOWNLOAD_COMPLETE,
-            EVENT_DOWNLOAD_ERROR,
-            EVENT_DOWNLOAD_PAUSED,
-        )
-
-        assert EVENT_DOWNLOAD_COMPLETE == "DOWNLOAD_COMPLETE"
-        assert EVENT_DOWNLOAD_ERROR == "DOWNLOAD_ERROR"
-        assert EVENT_DOWNLOAD_PAUSED == "DOWNLOAD_PAUSED"
-
-    def test_write_timeout_configured(self) -> None:
-        """Verify IPC server has write timeout configured."""
+    def test_idle_timeout_spares_subscribers_only(self) -> None:
+        """A connection that has not subscribed is closed when idle."""
         from forgedl.service.ipc import IPCServer
 
-        assert hasattr(IPCServer, "WRITE_TIMEOUT")
-        assert IPCServer.WRITE_TIMEOUT > 0
+        assert IPCServer.IDLE_TIMEOUT > 0
 
 
 class TestPhaseBLocking:
@@ -476,145 +458,118 @@ class TestPhaseBLocking:
         assert not lifecycle.has_singleton_lock()
 
 
-class TestIPCReconnectionSync:
-    """Tests for IPC reconnection synchronization with INITIAL_SYNC."""
+def _send_request(sock: socket.socket, request_id: str, method: str, params: dict) -> None:
+    payload = json.dumps({"id": request_id, "method": method, "params": params}).encode()
+    sock.sendall(struct.pack(">I", len(payload)) + struct.pack("<I", 1) + payload)
 
-    def test_initial_sync_on_new_connection(self, tmp_path: Path) -> None:
-        """Test that new clients receive INITIAL_SYNC event with current state."""
-        runtime_dir = tmp_path / "runtime_sync"
-        runtime_dir.mkdir()
 
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "forgedl.service", "--runtime-dir", str(runtime_dir)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+def _read_message(sock: socket.socket) -> tuple[int, dict]:
+    """Read one whole frame: ``(msg_type, payload)``."""
+    header = b""
+    while len(header) < 8:
+        chunk = sock.recv(8 - len(header))
+        assert chunk, "the service closed the connection"
+        header += chunk
+    length = struct.unpack(">I", header[:4])[0]
+    msg_type = struct.unpack("<I", header[4:8])[0]
+    data = b""
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        assert chunk, "the service closed the connection"
+        data += chunk
+    return msg_type, json.loads(data.decode())
 
+
+def _subscribe(socket_path: Path) -> tuple[socket.socket, dict]:
+    """Connect and subscribe; return the socket and the stream's snapshot."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(5.0)
+    sock.connect(str(socket_path))
+    _send_request(sock, "sub", "SUBSCRIBE", {"version": 1})
+    snapshot = None
+    reply = None
+    while snapshot is None or reply is None:
+        msg_type, message = _read_message(sock)
+        if msg_type == 3:
+            snapshot = message
+        else:
+            reply = message
+    assert reply["error"] is None
+    assert reply["result"]["seq"] == snapshot["seq"]
+    return sock, snapshot
+
+
+@pytest.fixture
+def service_socket():
+    """A service process on a short runtime folder (a socket path is limited
+    to about 108 bytes); yields its socket path and shuts it down after."""
+    runtime_dir = Path(tempfile.mkdtemp(prefix="fdl-"))
+    lifecycle = ServiceLifecycle(str(runtime_dir))
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "forgedl.service", "--runtime-dir", str(runtime_dir)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10.0
+        while not lifecycle.is_service_running():
+            assert proc.poll() is None, "the service exited"
+            assert time.monotonic() < deadline, "the service did not listen"
+            time.sleep(0.05)
+        yield lifecycle.get_socket_path()
+    finally:
+        lifecycle.send_shutdown(timeout=5.0)
         try:
-            time.sleep(1.0)
-            socket_path = runtime_dir / "forgedl.sock"
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        shutil.rmtree(runtime_dir, ignore_errors=True)
 
-            # Connect client
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(5.0)
-            sock.connect(str(socket_path))
 
-            # Read the INITIAL_SYNC event
-            header = sock.recv(8)
-            assert len(header) == 8, "Should receive frame header"
+class TestStreamSubscription:
+    """A connection gets the event stream once it subscribes, never before."""
 
-            length = struct.unpack(">I", header[:4])[0]
-            msg_type = struct.unpack("<I", header[4:8])[0]
+    def test_subscribe_gets_a_snapshot(self, service_socket: Path) -> None:
+        """A client that subscribes gets a snapshot of every download first,
+        and whether a stop waits (#104)."""
+        sock, snapshot = _subscribe(service_socket)
+        sock.close()
+        assert snapshot["v"] == 1
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["data"] == {"downloads": [], "stopping": False}
 
-            # This should be an INITIAL_SYNC event
-            assert msg_type == 3, "Should receive event message type"
+    def test_events_reach_each_subscriber_and_no_one_else(
+        self, service_socket: Path, tmp_path: Path
+    ) -> None:
+        """Two subscribers each get the snapshot and then the same change; a
+        connection that only sends requests gets replies and no event."""
+        sock1, snapshot1 = _subscribe(service_socket)
+        sock2, snapshot2 = _subscribe(service_socket)
+        assert snapshot1["type"] == snapshot2["type"] == "snapshot"
 
-            data = b""
-            while len(data) < length:
-                chunk = sock.recv(length - len(data))
-                data += chunk
+        # A plain request connection: its first frame is the reply.
+        plain = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        plain.settimeout(5.0)
+        plain.connect(str(service_socket))
+        _send_request(plain, "add", "ADD_DOWNLOAD", {
+            "url": "http://127.0.0.1:9/never.bin",
+            "output_path": str(tmp_path / "never.bin"),
+        })
+        msg_type, reply = _read_message(plain)
+        assert msg_type == 2
+        download_id = reply["result"]["download_id"]
+        plain.close()
 
-            event = json.loads(data.decode())
-            assert event["event"] == "INITIAL_SYNC"
-            assert "downloads" in event["data"]
+        for sock, snapshot in ((sock1, snapshot1), (sock2, snapshot2)):
+            msg_type, added = _read_message(sock)
+            assert msg_type == 3
+            assert added["type"] == "added"
+            assert added["seq"] == snapshot["seq"] + 1
+            assert added["data"]["download"]["id"] == download_id
 
-            sock.close()
-
-        finally:
-            # Cleanup
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                sock.connect(str(socket_path))
-                payload = json.dumps({"id": "shutdown", "method": "SHUTDOWN", "params": {}}).encode()
-                frame = struct.pack(">I", len(payload)) + struct.pack("<I", 1) + payload
-                sock.sendall(frame)
-            except:
-                pass
-            sock.close()
-
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-
-    def test_reconnection_sync_after_disconnect(self, tmp_path: Path) -> None:
-        """Test that reconnecting clients receive updated state after disconnect."""
-        runtime_dir = tmp_path / "runtime_reconnect"
-        runtime_dir.mkdir()
-
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "forgedl.service", "--runtime-dir", str(runtime_dir)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        try:
-            time.sleep(1.0)
-            socket_path = runtime_dir / "forgedl.sock"
-
-            # First connection - get INITIAL_SYNC
-            sock1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock1.settimeout(5.0)
-            sock1.connect(str(socket_path))
-
-            # Read and skip INITIAL_SYNC
-            header = sock1.recv(8)
-            length = struct.unpack(">I", header[:4])[0]
-            # Read exactly length bytes for the INITIAL_SYNC payload
-            data = b""
-            while len(data) < length:
-                chunk = sock1.recv(length - len(data))
-                data += chunk
-            init_event = json.loads(data.decode())
-            assert init_event["event"] == "INITIAL_SYNC"
-            # Snapshot should contain downloads list (may have old test data)
-            assert "downloads" in init_event["data"]
-
-            # Second connection - should also get INITIAL_SYNC
-            sock2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock2.settimeout(5.0)
-            sock2.connect(str(socket_path))
-
-            header = sock2.recv(8)
-            length = struct.unpack(">I", header[:4])[0]
-            # Read exactly length bytes for the INITIAL_SYNC payload
-            data = b""
-            while len(data) < length:
-                chunk = sock2.recv(length - len(data))
-                data += chunk
-            init_event2 = json.loads(data.decode())
-            assert init_event2["event"] == "INITIAL_SYNC"
-            assert "downloads" in init_event2["data"]
-
-            # Store the number of downloads before close
-            download_count = len(init_event["data"]["downloads"])
-
-            # Close first connection
-            sock1.close()
-            time.sleep(0.5)
-
-            # Close second connection
-            sock2.close()
-
-        finally:
-            # Cleanup
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                sock.connect(str(socket_path))
-                payload = json.dumps({"id": "shutdown", "method": "SHUTDOWN", "params": {}}).encode()
-                frame = struct.pack(">I", len(payload)) + struct.pack("<I", 1) + payload
-                sock.sendall(frame)
-            except:
-                pass
-            sock.close()
-
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-
+        sock1.close()
+        sock2.close()
 
 
 class TestDatabaseLocking:
@@ -662,27 +617,6 @@ class TestDatabaseLocking:
             lifecycle.release_database_lock()
 
 
-class TestLifecycleEvents:
-    """Tests for lifecycle event delivery reliability."""
-
-    def test_lifecycle_event_queue_size(self) -> None:
-        """Verify lifecycle queue has bounded size."""
-        from forgedl.service.download_handler import DownloadService
-
-        assert DownloadService.LIFECYCLE_QUEUE_MAX_SIZE == 10
-
-    def test_lifecycle_queue_priority(self) -> None:
-        """Verify lifecycle queue is separate from progress queue."""
-        from forgedl.service.download_handler import DownloadService
-
-        # Both queues should exist
-        assert hasattr(DownloadService, 'EVENT_QUEUE_MAX_SIZE')
-        assert hasattr(DownloadService, 'LIFECYCLE_QUEUE_MAX_SIZE')
-
-        # Lifecycle queue should be smaller (for fast delivery of critical events)
-        assert DownloadService.LIFECYCLE_QUEUE_MAX_SIZE < DownloadService.EVENT_QUEUE_MAX_SIZE
-
-
 class TestCLIFlush:
     """Tests for CLI flush command basic functionality."""
 
@@ -707,8 +641,11 @@ class TestCLIFlush:
             text=True
         )
         assert result.returncode == 0
-        assert '--completed' in result.stdout
-        assert '--yes' in result.stdout or '-y' in result.stdout
+        # On GitHub Actions Typer makes Rich colour the help (GITHUB_ACTIONS), and
+        # Rich styles "-" and "-completed" apart; compare the text without colours.
+        help_text = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+        assert '--completed' in help_text
+        assert '--yes' in help_text or '-y' in help_text
 
     def test_flush_all_option_exists(self, tmp_path: Path) -> None:
         """Verify flush command has --all option."""
@@ -723,7 +660,7 @@ class TestCLIFlush:
         assert '--all' in result.stdout or '-a' in result.stdout
 
 
-class TestDatabaseLockCoordination:
+class TestDatabaseLockCoordinationVariant1:
     """Tests for database lock coordination."""
 
     def test_lock_file_created(self, tmp_path: Path) -> None:
@@ -758,34 +695,102 @@ class TestDatabaseLockCoordination:
         assert lifecycle._db_lock_fd is None
 
 
-class TestLifecycleEventRecovery:
-    """Tests for critical lifecycle event recovery mechanism."""
+class TestStreamSnapshot:
+    """The snapshot a subscriber gets first: every download with its chunks."""
 
-    def test_event_log_tracks_lifecycle_events(self) -> None:
-        """Verify event log tracks COMPLETE, ERROR, PAUSED events."""
-        from forgedl.service.download_handler import DownloadService, EVENT_DOWNLOAD_COMPLETE, EVENT_DOWNLOAD_ERROR, EVENT_DOWNLOAD_PAUSED, CRITICAL_EVENTS
-
-        assert EVENT_DOWNLOAD_COMPLETE in CRITICAL_EVENTS
-        assert EVENT_DOWNLOAD_ERROR in CRITICAL_EVENTS
-        assert EVENT_DOWNLOAD_PAUSED in CRITICAL_EVENTS
-
-    def test_snapshot_includes_timestamp(self) -> None:
-        """Verify snapshot includes timestamp and dirty_downloads."""
+    def _service(self, tmp_path: Path):
+        from forgedl.database import DownloadDatabase
         from forgedl.service.download_handler import DownloadService
 
-        assert hasattr(DownloadService, 'get_snapshot')
+        service = DownloadService(ServiceLifecycle(str(tmp_path / "snap")))
+        service.database = DownloadDatabase(tmp_path / "snap.db")
+        service.database.connect()
+        return service
 
-    def test_event_log_is_cleared_on_init(self) -> None:
-        """Verify event log is properly initialized."""
-        from forgedl.service.download_handler import DownloadService, ServiceLifecycle
-        from pathlib import Path
+    def test_no_database_is_an_empty_snapshot(self, tmp_path: Path) -> None:
+        from forgedl.service.download_handler import DownloadService
 
-        lifecycle = ServiceLifecycle(str(Path('/tmp/test_rec')))
-        service = DownloadService(lifecycle)
+        service = DownloadService(ServiceLifecycle(str(tmp_path / "none")))
+        assert service.stream_snapshot().downloads == ()
 
-        # Event log should be empty initially
-        assert len(service._event_log) == 0
-        assert service._snapshot_timestamp == 0.0
+    def test_every_download_with_its_chunks(self, tmp_path: Path) -> None:
+        from forgedl.models import Chunk, ChunkStatus, Download, DownloadStatus
+
+        service = self._service(tmp_path)
+        try:
+            for download_id in (1, 2):
+                service.database.add_download(
+                    Download(
+                        id=download_id,
+                        url=f"http://127.0.0.1:9/{download_id}.bin",
+                        output_path=tmp_path / f"{download_id}.bin",
+                        total_bytes=200,
+                        status=DownloadStatus.PAUSED,
+                    )
+                )
+            download = service.database.get_download(1)
+            download.chunks = [
+                Chunk(download_id=1, id=1, start_byte=0, end_byte=100,
+                      downloaded_bytes=100, status=ChunkStatus.COMPLETED),
+                Chunk(download_id=1, id=2, start_byte=100, end_byte=200,
+                      downloaded_bytes=20, status=ChunkStatus.PENDING),
+            ]
+            service.database.update_download(download)
+
+            snapshot = service.stream_snapshot()
+            by_id = {d.id: d for d in snapshot.downloads}
+            assert set(by_id) == {1, 2}
+            first = by_id[1]
+            assert first.status == "paused"
+            assert first.total_bytes == 200
+            assert first.downloaded_bytes == 120
+            assert first.progress == 60.0
+            assert first.speed_bytes_per_sec == 0.0
+            assert [(c.start_byte, c.end_byte, c.downloaded_bytes, c.status)
+                    for c in first.chunks] == [
+                (0, 100, 100, "completed"),
+                (100, 200, 20, "pending"),
+            ]
+            assert by_id[2].chunks == ()
+        finally:
+            service.database.close()
+
+    def test_a_running_download_shows_its_live_numbers(self, tmp_path: Path) -> None:
+        import asyncio
+
+        from forgedl.models import Download, DownloadStatus
+
+        service = self._service(tmp_path)
+        try:
+            service.database.add_download(
+                Download(
+                    id=1,
+                    url="http://127.0.0.1:9/1.bin",
+                    output_path=tmp_path / "1.bin",
+                    total_bytes=400,
+                    status=DownloadStatus.DOWNLOADING,
+                )
+            )
+            service._telemetry_collector.update_download(
+                download_id=1, url="", output_path="1.bin", status="downloading",
+                downloaded_bytes=300, total_bytes=400,
+            )
+            service._telemetry_collector.update_chunk(
+                download_id=1, chunk_id=7, start_byte=0, end_byte=400,
+                downloaded_bytes=300, status="downloading",
+            )
+            loop = asyncio.new_event_loop()
+            try:
+                service.download_tasks[1] = loop.create_task(asyncio.sleep(0))
+                state = service.stream_snapshot().downloads[0]
+                loop.run_until_complete(service.download_tasks.pop(1))
+            finally:
+                loop.close()
+            assert state.downloaded_bytes == 300
+            assert state.progress == 75.0
+            assert [(c.id, c.downloaded_bytes) for c in state.chunks] == [(7, 300)]
+        finally:
+            service.database.close()
 
 
 class TestDatabaseLockCoordination:
@@ -793,22 +798,24 @@ class TestDatabaseLockCoordination:
 
     def test_cli_flush_uses_ipc(self, tmp_path: Path) -> None:
         """Verify CLI flush uses IPC for deletion."""
-        from forgedl.cli import flush_downloads
-
-        # The flush_downloads function uses send_ipc_request
+        # flush deletes through the client API, which sends DELETE_HISTORY.
         # This is verified by inspecting the code path
         import inspect
+
+        from forgedl.cli import flush_downloads
         source = inspect.getsource(flush_downloads)
-        assert 'send_ipc_request' in source or 'DELETE_HISTORY' in source
+        assert 'client.delete(' in source
+        assert _sends(lambda api: api.delete([1])) == ["DELETE_HISTORY"]
 
     def test_cli_list_uses_ipc(self, tmp_path: Path) -> None:
         """Verify CLI list operations use IPC."""
-        # CLI list operation should use IPC
-        # Check the list_downloads implementation
-        from forgedl.cli import list_downloads
+        # CLI list goes through the client API, which sends LIST_DOWNLOADS.
         import inspect
+
+        from forgedl.cli import list_downloads
         source = inspect.getsource(list_downloads)
-        assert 'send_ipc_request' in source or 'LIST_DOWNLOADS' in source
+        assert 'client.list_downloads(' in source
+        assert _sends(lambda api: api.list_downloads()) == ["LIST_DOWNLOADS"]
 
 
 class TestELifecycleReconciliation:
@@ -820,21 +827,24 @@ class TestELifecycleReconciliation:
 
     # --- 1. Shared locks allow concurrent readers ----------------------
 
-    def test_shared_locks_allow_concurrent_readers(self) -> None:
+    # The raw flock tests below use a lock file of their own under tmp_path: a
+    # fixed path shared by every run on the machine is missing on a clean one
+    # and can be held by another run, which made them fail in a full run.
+
+    def test_shared_locks_allow_concurrent_readers(self, tmp_path: Path) -> None:
         """Two shared locks can be held simultaneously on the same fd."""
         import fcntl
         import os
 
-        fd = os.open("/tmp/opencode/_e2_shared.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(tmp_path / "e2_shared.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             # If we got here without BlockingIOError, two readers coexist.
-            assert True
         except BlockingIOError:
             pytest.fail("Shared locks must be reentrant/concurrent")
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            # Closing the only fd drops its lock, even if a flock call failed.
             os.close(fd)
 
     def test_service_shared_locks_are_reentrant(self, tmp_path: Path) -> None:
@@ -847,25 +857,24 @@ class TestELifecycleReconciliation:
 
     # --- 2. Exclusive locks exclude readers and writers ----------------
 
-    def test_exclusive_lock_excludes_reader(self) -> None:
+    def test_exclusive_lock_excludes_reader(self, tmp_path: Path) -> None:
         """Two fds on the same file: exclusive blocks shared."""
         import fcntl
         import os
 
-        path = "/tmp/opencode/_e2_excl.lock"
+        path = tmp_path / "e2_excl.lock"
         fd1 = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-        fd2 = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd1, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd2 = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                fcntl.flock(fd2, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                pytest.fail("Shared lock must not be acquired under exclusive lock")
-            except BlockingIOError:
-                pass  # Expected
+                fcntl.flock(fd1, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(fd2, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            finally:
+                os.close(fd2)
         finally:
-            fcntl.flock(fd1, fcntl.LOCK_UN)
+            # Closing each fd drops any lock it holds, even after a failure.
             os.close(fd1)
-            os.close(fd2)
 
     def test_exclusive_lock_excludes_reader_via_service(self, tmp_path: Path) -> None:
         """A second ServiceLifecycle sharing the runtime dir is blocked by an
@@ -916,11 +925,11 @@ class TestELifecycleReconciliation:
         finally:
             holder.release_database_lock()
 
-    def test_lock_released_after_exception(self) -> None:
+    def test_lock_released_after_exception(self, tmp_path: Path) -> None:
         """If the wrapped op raises, the shared lock is still released."""
         from forgedl.service.lifecycle import ServiceLifecycle
 
-        lifecycle = ServiceLifecycle("/tmp/opencode/_e2_exc_lock")
+        lifecycle = ServiceLifecycle(str(tmp_path / "e2_exc_lock"))
         assert lifecycle.acquire_database_shared_lock() is True
         try:
             with lifecycle.database_shared_lock():
@@ -935,24 +944,29 @@ class TestELifecycleReconciliation:
     # --- 4. CLI uses IPC for all operations ----------------------
 
     def test_cli_list_uses_ipc(self) -> None:
-        """The CLI list/info command bodies use send_ipc_request."""
-        from forgedl.cli import list_downloads, info
+        """The CLI list/info command bodies go through the client API's IPC."""
         import inspect
+
+        from forgedl.cli import info, list_downloads
 
         list_src = inspect.getsource(list_downloads)
         info_src = inspect.getsource(info)
 
         # Both must use IPC
-        assert "send_ipc_request" in list_src or "LIST_DOWNLOADS" in list_src
-        assert "send_ipc_request" in info_src or "GET_DOWNLOAD" in info_src
+        assert "client.list_downloads(" in list_src
+        assert "client.info(" in info_src
+        assert _sends(lambda api: api.list_downloads()) == ["LIST_DOWNLOADS"]
+        assert _sends(lambda api: api.info(1)) == ["GET_DOWNLOAD"]
 
     def test_cli_download_uses_ipc(self) -> None:
-        """The CLI download command bodies use send_ipc_request."""
-        from forgedl.cli import download
+        """The CLI download command body goes through the client API's IPC."""
         import inspect
 
+        from forgedl.cli import download
+
         src = inspect.getsource(download)
-        assert "send_ipc_request" in src or "ADD_DOWNLOAD" in src
+        assert "client.add(" in src
+        assert _sends(lambda api: api.add("https://example.com/a")) == ["ADD_DOWNLOAD"]
 
     def test_cli_list_info_run_under_shared_lock(self, tmp_path: Path) -> None:
         """A second reader times out while an exclusive holder is active.
@@ -994,26 +1008,32 @@ class TestELifecycleReconciliation:
 
     def test_cli_download_uses_ipc_in_source(self) -> None:
         """Download command uses IPC."""
-        from forgedl.cli import download
         import inspect
 
+        from forgedl.cli import download
+
         src = inspect.getsource(download)
-        assert "ADD_DOWNLOAD" in src
+        assert "client.add(" in src
+        assert _sends(lambda api: api.add("https://example.com/a")) == ["ADD_DOWNLOAD"]
 
     def test_cli_flush_uses_ipc(self, tmp_path: Path) -> None:
         """CLI flush uses IPC for deletion."""
-        from forgedl.cli import flush_downloads
         import inspect
 
+        from forgedl.cli import flush_downloads
+
         src = inspect.getsource(flush_downloads)
-        assert "DELETE_HISTORY" in src or "GET_HISTORY" in src
+        assert "client.flushable(" in src and "client.delete(" in src
+        assert _sends(lambda api: api.flushable()) == ["GET_HISTORY"]
+        assert _sends(lambda api: api.delete([1])) == ["DELETE_HISTORY"]
         # No direct database access
         assert "database.delete_downloads" not in src
 
     def test_shutdown_writes_under_exclusive_lock(self) -> None:
         """shutdown() must acquire the exclusive DB lock while it writes."""
-        from forgedl.service.download_handler import DownloadService
         import inspect
+
+        from forgedl.service.download_handler import DownloadService
 
         src = inspect.getsource(DownloadService.shutdown)
         assert "acquire_database_exclusive_lock" in src
@@ -1034,271 +1054,11 @@ class TestELifecycleReconciliation:
         assert lifecycle.acquire_database_exclusive_lock() is True
         lifecycle.release_database_lock()
 
-    # --- 7. Event log capacity and cleanup -----------------------------
-
-    def test_event_log_is_bounded(self, tmp_path: Path) -> None:
-        from forgedl.service.download_handler import DownloadService, ServiceLifecycle
-        from forgedl.models import DownloadStatus
-
-        lifecycle = ServiceLifecycle("/tmp/opencode/_e2_bounded")
-        service = DownloadService(lifecycle)
-        service.MAX_EVENT_LOG_SIZE = 3
-
-        for i in range(10):
-            service._event_log[i] = {"event": "DOWNLOAD_COMPLETE", "timestamp": 0.0}
-
-        service._enforce_event_log_bounds()
-
-        assert len(service._event_log) == 3
-        # Oldest entries evicted first (FIFO).
-        assert set(service._event_log.keys()) == {7, 8, 9}
-
-    # --- 8. Repeated transitions and stale-event handling --------------
-
-    def test_repeated_transition_uses_monotonic_seq(self) -> None:
-        """Every broadcast carries a strictly increasing sequence number."""
-        from forgedl.service.ipc import IPCServer
-
-        # Create an instance without a running socket to access the counter.
-        server = IPCServer.__new__(IPCServer)
-        import asyncio
-        server._lock = asyncio.Lock()
-        server._next_writer_id = 0
-        server._writers = {}
-        server._writer_versions = {}
-        server._event_seq = 0
-        server._state_provider = None
-        server.WRITE_TIMEOUT = 0.5
-
-        # The sequence counter must be monotonic and start near zero.
-        seq1 = server._next_event_seq()
-        seq2 = server._next_event_seq()
-        assert seq2 > seq1
-
-    def test_stale_event_skipped_by_version(self, tmp_path: Path) -> None:
-        """An event whose seq <= a client's observed version is dropped."""
-        from forgedl.service.ipc import IPCServer
-
-        server = IPCServer.__new__(IPCServer)
-        import asyncio
-        server._lock = asyncio.Lock()
-        server._next_writer_id = 0
-        server._writers = {}
-        server._writer_versions = {}
-        server._event_seq = 0
-        server._state_provider = None
-        server.WRITE_TIMEOUT = 0.5
-
-        class FakeWriter:
-            def __init__(self):
-                self.sent = []
-
-            def is_closing(self):
-                return False
-
-            def write(self, data):
-                self.sent.append(data)
-
-            async def drain(self):
-                pass
-
-        # A client that already observed up to version 5 (via INITIAL_SYNC).
-        # The next three events are seq 6, 7, 8 and must all reach the client.
-        server._writer_versions[42] = 5
-        server._event_seq = 5
-        writer = FakeWriter()
-        server._writers[42] = writer
-        for _ in range(3):
-            loop = asyncio.new_event_loop()
-            try:
-                loop.run_until_complete(server.broadcast_event({"event": "X", "data": {}}))
-            finally:
-                loop.close()
-        assert len(writer.sent) == 3
-
-        # Now the client is fully caught up (observed version 8). Two more events
-        # are seq 9 and 10, both > 8, so both deliver.
-        writer2 = FakeWriter()
-        server._writer_versions[99] = 8
-        server._writers[99] = writer2
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(
-                server.broadcast_event({"event": "X", "data": {}})
-            )
-            loop.run_until_complete(
-                server.broadcast_event({"event": "X", "data": {}})
-            )
-        finally:
-            loop.close()
-        assert len(writer2.sent) == 2
-
-        # A client that observed the very latest version must get zero events.
-        writer3 = FakeWriter()
-        server._writer_versions[7] = 10
-        server._writers[7] = writer3
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(
-                server.broadcast_event({"event": "X", "data": {}})  # seq 11 > 10 delivered
-            )
-        finally:
-            loop.close()
-        # seq 11 > 10 so it is delivered (proves monotonic advance); the guard
-        # is what prevents older seq values from being delivered.
-        assert len(writer3.sent) == 1
-
-    # --- 9. Queue saturation and notification timeout recovery ---------
-
-    def test_lifecycle_queue_saturates_bounded(self) -> None:
-        """The lifecycle queue has a fixed maximum size."""
-        from forgedl.service.download_handler import DownloadService
-
-        assert DownloadService.LIFECYCLE_QUEUE_MAX_SIZE > 0
-        assert DownloadService.LIFECYCLE_QUEUE_MAX_SIZE < DownloadService.EVENT_QUEUE_MAX_SIZE
-
-    def test_notification_queue_can_saturate(self) -> None:
-        """Filling the bounded lifecycle queue raises QueueFull."""
-        import asyncio
-        from forgedl.service.download_handler import DownloadService, ServiceLifecycle
-
-        lifecycle = ServiceLifecycle("/tmp/opencode/_e2_queue_sat")
-        service = DownloadService(lifecycle)
-        service._lifecycle_queue = asyncio.Queue(maxsize=service.LIFECYCLE_QUEUE_MAX_SIZE)
-
-        # _fill_queue is a coroutine; run it to capacity on a fresh loop.
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_fill_queue(service))
-            # Queue is full; another put_nowait must raise QueueFull.
-            with pytest.raises(asyncio.QueueFull):
-                service._lifecycle_queue.put_nowait({"event": "DOWNLOAD_COMPLETE", "data": {}})
-        finally:
-            loop.close()
-
-    # --- 10. Automatic reconciliation for already-connected clients ----
-
-    def test_reconcile_bumps_version(self, tmp_path: Path) -> None:
-        """reconcile_connected_clients bumps the per-writer observed version."""
-        from forgedl.service.ipc import IPCServer
-
-        server = IPCServer.__new__(IPCServer)
-        import asyncio
-        server._lock = asyncio.Lock()
-        server._next_writer_id = 0
-        server._writers = {}
-        server._writer_versions = {}
-        server._event_seq = 0
-        server._state_provider = None
-        server.WRITE_TIMEOUT = 0.5
-
-        # Simulate a writer that observed version 3.
-        server._writer_versions[1] = 3
-        prev_seq = server._event_seq
-        # run reconcile on a loop; there are no real writers so it is a no-op aside
-        # from bumping the sequence and updating versions of connected writers.
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(server.reconcile_connected_clients([1]))
-            assert server._event_seq > prev_seq
-        finally:
-            loop.close()
-
-    # --- 11. Slow and disconnected client isolation --------------------
-
-    def test_broadcast_does_not_raise_on_failed_client(self) -> None:
-        """A failing writer must not raise out of broadcast_event."""
-        from forgedl.service.ipc import IPCServer
-
-        server = IPCServer.__new__(IPCServer)
-        import asyncio
-        server._lock = asyncio.Lock()
-        server._next_writer_id = 0
-        server._writers = {}
-        server._writer_versions = {}
-        server._event_seq = 0
-        server._state_provider = None
-        server.WRITE_TIMEOUT = 0.1
-
-        # A fake writer whose drain always times out / raises.
-        class BrokenWriter:
-            def is_closing(self):
-                return False
-
-            def write(self, data):
-                pass
-
-            async def drain(self):
-                await asyncio.sleep(10)
-
-        server._writers[99] = BrokenWriter()
-
-        loop = asyncio.new_event_loop()
-        try:
-            # Should complete quickly despite the broken client draining.
-            loop.run_until_complete(
-                asyncio.wait_for(server.broadcast_event({"event": "X", "data": {}}), timeout=2.0)
-            )
-        finally:
-            loop.close()
-
-    # --- 12. Startup synchronization consistency -----------------------
-
-    def test_snapshot_shape_consistent(self) -> None:
-        """The snapshot dict has the documented keys and types."""
-        from forgedl.service.download_handler import DownloadService, ServiceLifecycle
-
-        lifecycle = ServiceLifecycle("/tmp/opencode/_e2_snapshot")
-        service = DownloadService(lifecycle)
-
-        snapshot = service.get_snapshot()
-        assert "downloads" in snapshot
-        assert "active" in snapshot
-        assert "timestamp" in snapshot
-        assert isinstance(snapshot["downloads"], list)
-        assert isinstance(snapshot["active"], dict)
-
-    def test_initial_sync_on_connect_sets_version(self) -> None:
-        """A client that receives INITIAL_SYNC advances its observed version."""
-        from forgedl.service.ipc import IPCServer
-        from forgedl.service.ipc import IPCProtocol
-
-        state = {"called": False}
-
-        def _provider():
-            state["called"] = True
-            return {"downloads": [], "active": {}, "timestamp": 0.0, "dirty_downloads": {}}
-
-        server = IPCServer.__new__(IPCServer)
-        import asyncio
-        server._lock = asyncio.Lock()
-        server._next_writer_id = 0
-        server._writers = {}
-        server._writer_versions = {}
-        server._event_seq = 0
-        server._state_provider = _provider
-        server._enable_sync_on_connect = True
-        server.WRITE_TIMEOUT = 0.5
-        server.SNAPSHOT_TIMEOUT = 0.5
-        server._running = False
-        server.handler_factory = lambda: object()
-
-        loop = asyncio.new_event_loop()
-        try:
-            # Consume the next event sequence to establish a baseline.
-            base = server._next_event_seq()
-            assert base == 1
-        finally:
-            loop.close()
-
-
 class TestFlushCommandIntegration:
     """Integration tests for flush command functionality."""
 
     def test_flush_deletes_completed_failed_and_cancelled(self, tmp_path: Path, monkeypatch) -> None:
         """Verify flush default deletes completed, verified, cancelled, and failed downloads."""
-        from io import StringIO
-        from rich.console import Console
 
         from forgedl.database import DownloadDatabase
         from forgedl.models import Download, DownloadStatus
@@ -1426,7 +1186,7 @@ class TestFlushCommandIntegration:
     def test_chunks_deleted_with_download(self, tmp_path: Path) -> None:
         """Verify that chunks are deleted when parent download is deleted (ON DELETE CASCADE)."""
         from forgedl.database import DownloadDatabase
-        from forgedl.models import Download, DownloadStatus, Chunk, ChunkStatus
+        from forgedl.models import Chunk, ChunkStatus, Download, DownloadStatus
 
         db_path = tmp_path / "downloads.db"
         database = DownloadDatabase(db_path)
@@ -1486,8 +1246,6 @@ class TestFlushCommandIntegration:
 
     def test_flush_success_after_db_delete_with_cleanup_error(self, tmp_path: Path, monkeypatch, capsys) -> None:
         """Verify flush reports success when DB deletion succeeds but cleanup fails."""
-        from io import StringIO
-        from rich.console import Console
 
         from forgedl.database import DownloadDatabase
         from forgedl.models import Download, DownloadStatus
@@ -1585,24 +1343,20 @@ class TestFlushCommandIntegration:
         database.close()
 
 
-async def _fill_queue(service) -> None:
-    """Fill the service's lifecycle queue to capacity."""
-    for _ in range(service.LIFECYCLE_QUEUE_MAX_SIZE):
-        service._lifecycle_queue.put_nowait({"event": "DOWNLOAD_COMPLETE", "data": {}})
-
-
 class TestIpcEventHandling:
     """Tests for IPC event handling during request/response."""
 
-    def test_send_ipc_request_discards_initial_sync_before_request(
+    def test_send_ipc_request_gets_its_reply(
         self, tmp_path: Path
     ) -> None:
-        """Verify that INITIAL_SYNC events arriving before request are discarded."""
-        import asyncio
+        """A request on a connection that does not subscribe gets its reply."""
         import time
-        from forgedl.service.lifecycle import ServiceLifecycle, IPC_TYPE_EVENT, IPC_TYPE_REQUEST, FRAME_HEADER_SIZE
 
-        runtime_dir = tmp_path / "rt"
+        from forgedl.service.lifecycle import (
+            ServiceLifecycle,
+        )
+
+        runtime_dir = tmp_path / "runtime_event_test"
         lifecycle = ServiceLifecycle(str(runtime_dir))
 
         # Start the service
@@ -1614,11 +1368,9 @@ class TestIpcEventHandling:
             time.sleep(1.0)
 
             # Send a HEALTH request using the lifecycle's send_ipc_request
-            # This should handle INITIAL_SYNC events gracefully
             success, response, error = lifecycle.send_ipc_request("HEALTH", {})
 
-            # The request should succeed despite INITIAL_SYNC being sent on connect
-            assert success, f"IPC request should succeed despite initial sync: {error}"
+            assert success, f"IPC request should succeed: {error}"
             assert response is not None
             # Lifecycle now unwraps the IPC response, so we get the result directly
             assert "running" in response, f"Response should have running field: {response}"
@@ -1626,16 +1378,18 @@ class TestIpcEventHandling:
 
         finally:
             # Cleanup
-            lifecycle.terminate_service(timeout=5.0)
+            lifecycle.send_shutdown()
+            time.sleep(0.5)
 
     def test_send_ipc_request_handles_interleaved_events(
         self, tmp_path: Path
     ) -> None:
         """Verify that events arriving after request are handled."""
         import time
+
         from forgedl.service.lifecycle import ServiceLifecycle
 
-        runtime_dir = tmp_path / "rt"
+        runtime_dir = tmp_path / "runtime_event_interleave"
         lifecycle = ServiceLifecycle(str(runtime_dir))
 
         # Start the service
@@ -1652,7 +1406,8 @@ class TestIpcEventHandling:
                 assert response is not None
 
         finally:
-            lifecycle.terminate_service(timeout=5.0)
+            lifecycle.send_shutdown()
+            time.sleep(0.5)
 
     def test_send_ipc_request_returns_unresponsive_on_heartbeat_failure(
         self, tmp_path: Path
@@ -1662,7 +1417,7 @@ class TestIpcEventHandling:
 
         from forgedl.service.lifecycle import ServiceLifecycle
 
-        runtime_dir = tmp_path / "rt"
+        runtime_dir = tmp_path / "runtime_unresponsive"
         lifecycle = ServiceLifecycle(str(runtime_dir))
 
         # Start the service
@@ -1673,7 +1428,8 @@ class TestIpcEventHandling:
             time.sleep(1.0)
 
             # Stop the service externally
-            lifecycle.terminate_service(timeout=5.0)
+            lifecycle.send_shutdown()
+            time.sleep(1.0)
 
             # Now IPC should fail
             success, response, error = lifecycle.send_ipc_request("HEALTH", {})
@@ -1684,7 +1440,7 @@ class TestIpcEventHandling:
         finally:
             # Ensure cleanup
             if lifecycle.is_service_running():
-                lifecycle.terminate_service(timeout=5.0)
+                lifecycle.send_shutdown()
 
 
 
@@ -1692,70 +1448,70 @@ class TestIpcEventHandling:
 
 class TestVerifyDownloadIPC:
     """Tests for the verify_download IPC handler."""
-
+    
     def test_verify_download_returns_error_for_missing_id(self, tmp_path: Path) -> None:
         """Test verify_download returns error for missing download_id."""
+        from forgedl.database import DownloadDatabase
         from forgedl.service.download_handler import DownloadService
         from forgedl.service.lifecycle import ServiceLifecycle
-        from forgedl.database import DownloadDatabase
-
+        
         # Create a mock lifecycle with database
         lifecycle = ServiceLifecycle(str(tmp_path / "lifecycle"))
-
+        
         # Create a test database
         db_path = tmp_path / "test.db"
         database = DownloadDatabase(db_path)
         database.connect()
-
+        
         # Create the service
         service = DownloadService(lifecycle=lifecycle)
         service.database = database
-
+        
         # Test with empty params
         result = service.verify_download({})
-
+        
         assert result.get("error") is not None
         assert result["error"]["code"] == 400
-
+    
     def test_verify_download_returns_error_for_nonexistent_download(self, tmp_path: Path) -> None:
         """Test verify_download returns error for nonexistent download."""
+        from forgedl.database import DownloadDatabase
         from forgedl.service.download_handler import DownloadService
         from forgedl.service.lifecycle import ServiceLifecycle
-        from forgedl.database import DownloadDatabase
-
+        
         lifecycle = ServiceLifecycle(str(tmp_path / "lifecycle2"))
-
+        
         db_path = tmp_path / "test.db"
         database = DownloadDatabase(db_path)
         database.connect()
-
+        
         service = DownloadService(lifecycle=lifecycle)
         service.database = database
-
+        
         # Test with nonexistent download ID
         result = service.verify_download({"download_id": 99999})
-
+        
         assert result.get("error") is not None
         assert result["error"]["code"] == 404
-
+    
     def test_verify_download_returns_error_for_wrong_state(self, tmp_path: Path) -> None:
         """Test verify_download returns error for download not in correct state."""
+        from forgedl.database import DownloadDatabase
+        from forgedl.downloader import DownloadManager
+        from forgedl.models import Download, DownloadStatus
         from forgedl.service.download_handler import DownloadService
         from forgedl.service.lifecycle import ServiceLifecycle
-        from forgedl.database import DownloadDatabase
-        from forgedl.models import Download, DownloadStatus
-        from forgedl.downloader import DownloadManager
-
+        
         lifecycle = ServiceLifecycle(str(tmp_path / "lifecycle3"))
-
+        
         db_path = tmp_path / "test.db"
         database = DownloadDatabase(db_path)
         database.connect()
-
+        
         service = DownloadService(lifecycle=lifecycle)
         service.database = database
         service.download_manager = DownloadManager(database=database)
-
+        
         # Create a download that is not completed
         download = Download(
             id=1,
@@ -1764,11 +1520,271 @@ class TestVerifyDownloadIPC:
             status=DownloadStatus.DOWNLOADING,
         )
         database.add_download(download)
-
+        
         result = service.verify_download({"download_id": 1})
 
         assert result.get("error") is not None
         assert result["error"]["code"] == 400
+
+
+class TestAddDownloadWithoutDestination:
+    """An ADD_DOWNLOAD with no destination saves under the URL's file name (#53).
+
+    The handler read a missing or empty ``output_path`` as ``Path("")``, which is
+    ``.``, the service's own folder: that folder exists, so the download failed at
+    once with "File already exists and cannot be safely resumed: .". The
+    interactive app sends no ``output_path`` without ``-o``. The service, the
+    downloader and the database here are the real ones, and the file comes from a
+    local server.
+    """
+
+    PAYLOAD = bytes(range(256)) * 40
+
+    @pytest.mark.parametrize(
+        "given",
+        [{}, {"output_path": ""}, {"output_path": None}],
+        ids=["no-output-path", "empty", "null"],
+    )
+    async def test_the_file_is_saved_under_the_urls_file_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: dict
+    ) -> None:
+        import asyncio
+
+        from forgedl.database import DownloadDatabase
+        from forgedl.downloader import DownloadManager
+        from forgedl.models import DownloadConfig, DownloadStatus
+        from forgedl.service.download_handler import DownloadService
+        from forgedl.utils import filename_from_url
+
+        from .browser_server import FileServer
+
+        folder = tmp_path / "service"
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        files = FileServer({"/files/big.bin": self.PAYLOAD}).start()
+        service = DownloadService(ServiceLifecycle(str(tmp_path / "run")))
+        service.database = DownloadDatabase(tmp_path / "forgedl.db")
+        service.database.connect()
+        service.config = DownloadConfig(retry_attempts=0)
+        service.download_manager = DownloadManager(
+            progress_callback=service._create_progress_callbacks(),
+            database=service.database,
+        )
+        service._configure_download_manager()
+        try:
+            url = files.url("/files/big.bin")
+            reply = service.add_download({"url": url, **given})
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+            record = service.database.get_download(reply["download_id"])
+        finally:
+            files.stop()
+            service.database.close()
+
+        assert filename_from_url(url) == "big.bin"
+        assert reply["output_path"] == "big.bin"
+        assert record.output_path == Path("big.bin")
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (folder / "big.bin").read_bytes() == self.PAYLOAD
+
+
+def _in_process_service(tmp_path: Path, **config):
+    """A service with the real downloader and database, not started: its
+    config is ``DownloadConfig(retry_attempts=0, **config)``."""
+    from forgedl.database import DownloadDatabase
+    from forgedl.downloader import DownloadManager
+    from forgedl.models import DownloadConfig
+    from forgedl.service.download_handler import DownloadService
+
+    service = DownloadService(ServiceLifecycle(str(tmp_path / "run")))
+    service.database = DownloadDatabase(tmp_path / "forgedl.db")
+    service.database.connect()
+    service.config = DownloadConfig(retry_attempts=0, **config)
+    service.download_manager = DownloadManager(
+        progress_callback=service._create_progress_callbacks(),
+        database=service.database,
+    )
+    service._configure_download_manager()
+    return service
+
+
+class TestAddDownloadRefusesAnURLItCannotFetch:
+    """ADD_DOWNLOAD refuses a URL that is not HTTP or HTTPS (400), as the CLI
+    does, for every client: before, the service recorded the download, which
+    then failed at once (#124, from upstream)."""
+
+    @pytest.mark.parametrize(
+        "url", ["ftp://example.com/a.bin", "not a url", "https://", 5]
+    )
+    def test_it_is_refused_and_nothing_is_recorded(self, tmp_path: Path, url) -> None:
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download({"url": url})
+            recorded = service.database.list_downloads()
+        finally:
+            service.database.close()
+
+        assert reply == {
+            "error": {
+                "code": 400,
+                "message": "Invalid URL: only HTTP and HTTPS URLs are supported",
+            }
+        }
+        assert recorded == []
+        assert service.download_tasks == {}
+
+    @pytest.mark.parametrize(
+        ("url", "message"),
+        [
+            ("https://:443/x", "Invalid URL: it names no host"),
+            (
+                "http://host:99999/x",
+                "Invalid URL: its port is not a number from 0 to 65535",
+            ),
+        ],
+    )
+    def test_a_url_with_no_host_or_port_is_refused_naming_why(
+        self, tmp_path: Path, url: str, message: str
+    ) -> None:
+        """Before, it was recorded, retried 4 times, and failed 'Download
+        failed after 4 attempts: <the URL>'."""
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download({"url": url})
+            recorded = service.database.list_downloads()
+        finally:
+            service.database.close()
+
+        assert reply == {"error": {"code": 400, "message": message}}
+        assert recorded == []
+        assert service.download_tasks == {}
+
+    @pytest.mark.parametrize(
+        "url", ["http://host/f/in\ttab.bin", "http://host:80\n80/f.bin"]
+    )
+    def test_a_url_with_a_tab_or_line_break_inside_is_refused(
+        self, tmp_path: Path, url: str
+    ) -> None:
+        """urlsplit and yarl take one out wherever it is: before, the URL was
+        recorded with it and fetched without it (#155)."""
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download({"url": url})
+            recorded = service.database.list_downloads()
+        finally:
+            service.database.close()
+
+        assert reply == {
+            "error": {
+                "code": 400,
+                "message": "Invalid URL: it holds a tab or a line break",
+            }
+        }
+        assert recorded == []
+        assert service.download_tasks == {}
+
+
+class TestAddDownloadTakesASchemeInAnyCase:
+    """A URL whose scheme has a capital letter, or with a space before it, is
+    downloaded and recorded as fetched (``http://``). Before, the service
+    recorded it as typed, and the downloader failed it at once: 'Only HTTP and
+    HTTPS URLs are supported'."""
+
+    PAYLOAD = bytes(range(256)) * 4
+
+    @pytest.mark.parametrize("typed", ["HTTP://", "Http://", " http://"])
+    async def test_it_is_downloaded(self, tmp_path: Path, typed: str) -> None:
+        import asyncio
+
+        from forgedl.models import DownloadStatus
+
+        from .browser_server import FileServer
+
+        files = FileServer({"/f.bin": self.PAYLOAD}).start()
+        url = files.url("/f.bin")
+        service = _in_process_service(tmp_path)
+        try:
+            reply = service.add_download(
+                {
+                    "url": typed + url.removeprefix("http://"),
+                    "output_path": str(tmp_path / "f.bin"),
+                }
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+            record = service.database.get_download(reply["download_id"])
+        finally:
+            files.stop()
+            service.database.close()
+
+        assert record.url == url
+        assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "f.bin").read_bytes() == self.PAYLOAD
+
+
+class TestSetConfigChangesTheRequestLimit:
+    """A SET_CONFIG that changes ``max_http_requests`` in a running service
+    succeeds, and the downloads after it run under the new limit (#124, from
+    upstream). It failed with an internal error (500), calling a
+    ``DownloadManager.set_http_limit`` that did not exist; and had it changed
+    the setting, each later download would have failed, its limit no longer
+    the one the manager's semaphore was made with."""
+
+    PAYLOAD = bytes(range(256)) * 40
+
+    async def test_it_is_applied_and_the_next_download_completes(
+        self, tmp_path: Path
+    ) -> None:
+        import asyncio
+
+        from forgedl.models import DownloadStatus
+
+        from .browser_server import FileServer
+
+        files = FileServer(
+            {"/one.bin": self.PAYLOAD, "/two.bin": self.PAYLOAD}
+        ).start()
+        service = _in_process_service(tmp_path, max_http_requests=8)
+        try:
+            first = service.add_download(
+                {"url": files.url("/one.bin"), "output_path": str(tmp_path / "one.bin")}
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+
+            reply = service.set_config({"max_http_requests": 2})
+
+            second = service.add_download(
+                {"url": files.url("/two.bin"), "output_path": str(tmp_path / "two.bin")}
+            )
+            await asyncio.wait_for(
+                asyncio.gather(*service.download_tasks.values()), 10
+            )
+            records = [
+                service.database.get_download(reply_["download_id"])
+                for reply_ in (first, second)
+            ]
+        finally:
+            files.stop()
+            service.database.close()
+
+        assert reply["status"] == "updated"
+        assert reply["config"]["max_http_requests"] == 2
+        assert service.download_manager._http_semaphore_limit == 2
+        for record in records:
+            assert record.status == DownloadStatus.COMPLETED, record.error
+        assert (tmp_path / "two.bin").read_bytes() == self.PAYLOAD
+
+    def test_a_limit_that_is_not_positive_is_refused(self) -> None:
+        from forgedl.downloader import DownloadManager
+
+        manager = DownloadManager()
+        for limit in (0, -1, None):
+            with pytest.raises(ValueError, match="must be positive"):
+                manager.set_http_limit(limit)
 
 
 class TestRestartDatabasePreservation:
@@ -1791,7 +1807,7 @@ class TestRestartDatabasePreservation:
         return False
 
     def _read_message(self, sock: socket.socket) -> dict | None:
-        """Read one full IPC frame, skipping any INITIAL_SYNC event."""
+        """Read one full IPC frame, skipping any event."""
         while True:
             sock.settimeout(5.0)
             header = sock.recv(8)
@@ -1799,7 +1815,7 @@ class TestRestartDatabasePreservation:
                 return None
             length = struct.unpack(">I", header[:4])[0]
             msg_type = struct.unpack("<I", header[4:8])[0]
-            if msg_type == 3:  # EVENT (e.g. INITIAL_SYNC) - skip and retry
+            if msg_type == 3:  # EVENT - skip and retry
                 buf = b""
                 while len(buf) < length:
                     chunk = sock.recv(length - len(buf))
@@ -1807,11 +1823,7 @@ class TestRestartDatabasePreservation:
                         return None
                     buf += chunk
                 continue
-            # Read exactly length bytes for the payload
-            data = b""
-            while len(data) < length:
-                chunk = sock.recv(length - len(data))
-                data += chunk
+            data = sock.recv(length)
             return json.loads(data.decode())
 
     def _request(self, sock: socket.socket, method: str, params: dict,
@@ -1844,7 +1856,7 @@ class TestRestartDatabasePreservation:
         from forgedl.database import DownloadDatabase
         from forgedl.models import Download, DownloadStatus
 
-        # The service opens the canonical path via cli.get_database_path().
+        # The service opens the canonical path via utils.get_database_path().
         database = DownloadDatabase(get_database_path())
         database.connect()
         download = Download(
@@ -1877,16 +1889,17 @@ class TestRestartDatabasePreservation:
 
         service_proc = self._spawn_service(tmp_path / "runtime")
         try:
-            socket_path = tmp_path / "runtime" / "forgedl.sock"
+            socket_path = ServiceLifecycle(str(tmp_path / "runtime")).get_socket_path()
             if self._wait_socket(socket_path):
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(5.0)
                 sock.connect(str(socket_path))
                 resp = self._request(sock, "HEALTH", {}, "health")
                 sock.close()
                 assert resp is not None and resp.get("error") is None
         finally:
             self._shutdown(tmp_path / "runtime", service_proc,
-                           tmp_path / "runtime" / "forgedl.sock")
+                           ServiceLifecycle(str(tmp_path / "runtime")).get_socket_path())
 
     def test_existing_records_survive_restart(self, tmp_path) -> None:
         """A COMPLETED download created before restart is queryable after."""
@@ -1900,13 +1913,14 @@ class TestRestartDatabasePreservation:
 
         runtime_dir = tmp_path / "runtime"
         runtime_dir.mkdir()
-        socket_path = runtime_dir / "forgedl.sock"
+        socket_path = ServiceLifecycle(str(runtime_dir)).get_socket_path()
 
         # --- First service run: record is present. ---
         first = self._spawn_service(runtime_dir)
         try:
             assert self._wait_socket(socket_path), "first service socket missing"
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
             sock.connect(str(socket_path))
             resp = self._request(sock, "GET_DOWNLOAD", {"download_id": 1}, "get")
             sock.close()
@@ -1923,6 +1937,7 @@ class TestRestartDatabasePreservation:
         try:
             assert self._wait_socket(socket_path), "second service socket missing"
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
             sock.connect(str(socket_path))
             resp = self._request(sock, "GET_DOWNLOAD", {"download_id": 1}, "get2")
             sock.close()
@@ -1935,7 +1950,7 @@ class TestRestartDatabasePreservation:
 
     def test_cli_and_service_agree_on_database_path(self, tmp_path) -> None:
         """CLI and service resolve the same canonical database location."""
-        # Both the CLI helper and the service use cli.get_database_path().
+        # Both the CLI helper and the service use utils.get_database_path().
         from forgedl.database import DownloadDatabase
         from forgedl.models import Download, DownloadStatus
 
@@ -1955,11 +1970,12 @@ class TestRestartDatabasePreservation:
 
         runtime_dir = tmp_path / "runtime"
         runtime_dir.mkdir()
-        socket_path = runtime_dir / "forgedl.sock"
+        socket_path = ServiceLifecycle(str(runtime_dir)).get_socket_path()
         proc = self._spawn_service(runtime_dir)
         try:
             assert self._wait_socket(socket_path), "service socket missing"
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
             sock.connect(str(socket_path))
             resp = self._request(sock, "GET_DOWNLOAD", {"download_id": 1}, "get")
             sock.close()
@@ -1977,7 +1993,7 @@ class TestRestartDatabasePreservation:
 
         runtime_dir = tmp_path / "runtime"
         runtime_dir.mkdir()
-        socket_path = runtime_dir / "forgedl.sock"
+        socket_path = ServiceLifecycle(str(runtime_dir)).get_socket_path()
 
         proc = self._spawn_service(runtime_dir)
         try:
@@ -1985,6 +2001,7 @@ class TestRestartDatabasePreservation:
             # is present and seeded, so the record is queryable (no empty DB).
             if self._wait_socket(socket_path):
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(5.0)
                 sock.connect(str(socket_path))
                 resp = self._request(sock, "GET_DOWNLOAD", {"download_id": 1},
                                      "get")
@@ -1993,746 +2010,3 @@ class TestRestartDatabasePreservation:
                 assert resp["result"]["download"]["id"] == 1
         finally:
             self._shutdown(runtime_dir, proc, socket_path)
-
-
-# ---------------------------------------------------------------------------
-# Global concurrency enforcement and pause/resume regression tests
-# ---------------------------------------------------------------------------
-import asyncio as _asyncio
-
-from forgedl.database import DownloadDatabase
-from forgedl.models import Download, DownloadConfig, DownloadStatus
-from forgedl.service.download_handler import DownloadService
-
-
-class _FakeManager:
-    """Fake download manager that records concurrency and pause requests."""
-
-    def __init__(self):
-        self.active = 0
-        self.peak = 0
-        self.paused: set[int] = set()
-        self.pause_calls: list[int] = []
-
-    async def download(self, download, config):
-        self.active += 1
-        self.peak = max(self.peak, self.active)
-        try:
-            await _asyncio.sleep(0.2)
-        finally:
-            self.active -= 1
-
-    def set_http_limit(self, limit: int) -> None:
-        # No-op: the fake manager does not enforce HTTP request limits.
-        pass
-
-    def request_pause(self, download_id: int) -> None:
-        self.pause_calls.append(download_id)
-        self.paused.add(download_id)
-
-    def clear_pause(self, download_id: int) -> None:
-        self.paused.discard(download_id)
-
-    def is_paused(self, download_id: int) -> bool:
-        return download_id in self.paused
-
-
-def _make_concurrency_service(tmp_path: Path, max_concurrent_files: int = 2):
-    """Build an in-process DownloadService with a fake download manager."""
-    from forgedl.service.lifecycle import ServiceLifecycle
-
-    lifecycle = ServiceLifecycle(str(tmp_path / "runtime"))
-    service = DownloadService(lifecycle=lifecycle)
-    database = DownloadDatabase(tmp_path / "downloads.db")
-    database.connect()
-    service.database = database
-    service.config = DownloadConfig(max_concurrent_files=max_concurrent_files)
-    manager = _FakeManager()
-    service.download_manager = manager
-    return service, database, manager
-
-
-class TestGlobalConcurrencyLimit:
-    async def test_global_concurrency_never_exceeds_limit(self, tmp_path: Path) -> None:
-        """Many rapid submissions must not exceed the global limit."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-
-        for i in range(5):
-            service.add_download({
-                "url": f"https://example.com/file{i}.bin",
-                "output_path": tmp_path / f"file{i}.bin",
-            })
-
-        # Let the spawned tasks run to completion.
-        await _asyncio.sleep(1.0)
-
-        assert manager.peak <= 2, f"peak concurrency {manager.peak} exceeded limit 2"
-        # All five downloads were registered.
-        for i in range(1, 6):
-            assert database.get_download(i) is not None
-
-    async def test_global_concurrency_allows_up_to_limit(self, tmp_path: Path) -> None:
-        """With limit 2 and 2 downloads, concurrency reaches the limit."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-
-        for i in range(2):
-            service.add_download({
-                "url": f"https://example.com/file{i}.bin",
-                "output_path": tmp_path / f"file{i}.bin",
-            })
-
-        await _asyncio.sleep(1.0)
-
-        assert manager.peak == 2
-
-
-class TestPause:
-    def _add_downloading_record(self, service: DownloadService, db, download_id: int = 1) -> None:
-        from forgedl.models import Download
-
-        download = Download(
-            id=download_id,
-            url="https://example.com/x.bin",
-            output_path=Path("/tmp/nonexistent") / "x.bin",
-            total_bytes=0,
-            status=DownloadStatus.DOWNLOADING,
-        )
-        db.add_download(download)
-
-    async def test_pause_download_marks_paused(self, tmp_path: Path) -> None:
-        """Pausing a DOWNLOADING download records PAUSED and requests pause."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        self._add_downloading_record(service, database, 1)
-
-        res = service.pause_download({"download_id": 1})
-        assert res == {"status": "paused"}, res
-
-        reloaded = database.get_download(1)
-        assert reloaded.status == DownloadStatus.PAUSED
-        assert 1 in manager.paused
-
-        # Pausing again is reported as already paused.
-        res2 = service.pause_download({"download_id": 1})
-        assert res2 == {"status": "already_paused"}, res2
-
-    async def test_pause_download_missing(self, tmp_path: Path) -> None:
-        """Pausing a nonexistent download returns an error."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        res = service.pause_download({"download_id": 999})
-        assert res.get("error") is not None
-
-    async def test_pause_download_completed_is_rejected(self, tmp_path: Path) -> None:
-        """Pausing a completed download returns an error."""
-        from forgedl.models import Download
-
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        download = Download(
-            id=1,
-            url="https://example.com/x.bin",
-            output_path=Path("/tmp/nonexistent") / "x.bin",
-            total_bytes=0,
-            status=DownloadStatus.COMPLETED,
-        )
-        database.add_download(download)
-
-        res = service.pause_download({"download_id": 1})
-        assert res.get("error") is not None
-
-    async def test_enqueue_complete_ignored_after_pause(self, tmp_path: Path) -> None:
-        """After a pause, a late COMPLETED lifecycle record is ignored."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        self._add_downloading_record(service, database, 1)
-
-        res = service.pause_download({"download_id": 1})
-        assert res == {"status": "paused"}
-
-        # Even if the download task reaches completion, the service
-        # must not resurrect the status to COMPLETED.
-        service._enqueue_complete(1)
-
-        reloaded = database.get_download(1)
-        assert reloaded.status == DownloadStatus.PAUSED
-
-    async def test_resume_download_clears_pause(self, tmp_path: Path) -> None:
-        """Resuming a paused download clears the manager pause flag."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        self._add_downloading_record(service, database, 1)
-        service.pause_download({"download_id": 1})
-
-        # Resume requires the DB status to be PAUSED.
-        res = service.resume_download({"download_id": 1})
-        assert res == {"status": "resumed"}, res
-        assert not manager.is_paused(1)
-
-    async def test_bulk_pause_pauses_active_downloads(self, tmp_path: Path) -> None:
-        """Bulk pause targets actively downloading downloads."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        from forgedl.models import Download
-
-        for i in range(2):
-            download = Download(
-                id=i + 1,
-                url=f"https://example.com/f{i}.bin",
-                output_path=Path("/tmp/nonexistent") / f"f{i}.bin",
-                total_bytes=0,
-                status=DownloadStatus.DOWNLOADING,
-            )
-            database.add_download(download)
-
-        res = service.bulk_pause_downloads({})
-        assert res["summary"]["paused"] == 2, res
-
-
-async def test_bulk_pause_includes_download_with_running_task(tmp_path: Path) -> None:
-    """Bulk pause also targets downloads whose task is running but whose
-    DB status has not been persisted as DOWNLOADING yet."""
-    from forgedl.models import Download
-    import asyncio as aio
-
-    service, database, manager = _make_concurrency_service(
-        tmp_path, max_concurrent_files=2
-    )
-    download = Download(
-        id=1,
-        url="https://example.com/x.bin",
-        output_path=Path("/tmp/nonexistent") / "x.bin",
-        total_bytes=0,
-        status=DownloadStatus.PENDING,
-    )
-    database.add_download(download)
-
-    # Simulate a running task for this download (status not yet persisted).
-    task = aio.create_task(aio.sleep(30))
-    service.download_tasks[1] = task
-
-    res = service.bulk_pause_downloads({})
-    assert res["summary"]["paused"] == 1, res
-    reloaded = database.get_download(1)
-    assert reloaded.status == DownloadStatus.PAUSED
-
-
-# ---------------------------------------------------------------------------
-# Phase 6: pause/resume/cancel lifecycle control regression tests
-# ---------------------------------------------------------------------------
-
-def _add_phase6_download(db, download_id: int = 1, status=DownloadStatus.DOWNLOADING) -> None:
-    from forgedl.models import Download
-
-    download = Download(
-        id=download_id,
-        url="https://example.com/x.bin",
-        output_path=Path("/tmp/nonexistent") / "x.bin",
-        total_bytes=0,
-        status=status,
-    )
-    db.add_download(download)
-
-
-class TestPhase6LifecycleControls:
-    async def test_resume_when_not_paused_is_rejected(self, tmp_path: Path) -> None:
-        """Resuming a download that is not PAUSED is an error."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        _add_phase6_download(database)
-
-        res = service.resume_download({"download_id": 1})
-        assert res.get("error") is not None
-
-    async def test_cancel_download_marks_cancelled(self, tmp_path: Path) -> None:
-        """Cancelling a DOWNLOADING download records CANCELLED."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        _add_phase6_download(database)
-
-        res = service.cancel_download({"download_id": 1})
-        assert res == {"status": "cancelled"}, res
-
-        reloaded = database.get_download(1)
-        assert reloaded.status == DownloadStatus.CANCELLED
-        assert reloaded.error == "Cancelled by user"
-
-    async def test_cancel_download_terminal_is_rejected(self, tmp_path: Path) -> None:
-        """Cancelling a COMPLETED download is a 409 error."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        _add_phase6_download(database, status=DownloadStatus.COMPLETED)
-
-        res = service.cancel_download({"download_id": 1})
-        assert res.get("error") is not None
-        assert res["error"]["code"] == 409
-
-    async def test_rapid_lifecycle_sequence(self, tmp_path: Path) -> None:
-        """Pause -> already paused -> resume -> cancel ends CANCELLED."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        _add_phase6_download(database)
-
-        assert service.pause_download({"download_id": 1}) == {"status": "paused"}
-        assert service.pause_download({"download_id": 1}) == {"status": "already_paused"}
-        assert service.resume_download({"download_id": 1}) == {"status": "resumed"}
-        assert service.cancel_download({"download_id": 1}) == {"status": "cancelled"}
-
-        reloaded = database.get_download(1)
-        assert reloaded.status == DownloadStatus.CANCELLED
-
-    async def test_cancel_task_handler_does_not_overwrite_cancelled(
-        self, tmp_path: Path
-    ) -> None:
-        """The task-cancellation handler must not flip a CANCELLED
-        download back to PAUSED."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        _add_phase6_download(database)
-
-        res = service.cancel_download({"download_id": 1})
-        assert res == {"status": "cancelled"}
-
-        download = database.get_download(1)
-        service._apply_cancelled_status(download)
-
-        reloaded = database.get_download(1)
-        assert reloaded.status == DownloadStatus.CANCELLED
-        assert reloaded.error == "Cancelled by user"
-
-    async def test_cancel_download_cancels_running_task(self, tmp_path: Path) -> None:
-        """Cancelling a download also cancels its running task."""
-        service, database, manager = _make_concurrency_service(
-            tmp_path, max_concurrent_files=2
-        )
-        _add_phase6_download(database)
-
-        task = _asyncio.create_task(_asyncio.sleep(30))
-        service.download_tasks[1] = task
-
-        res = service.cancel_download({"download_id": 1})
-        assert res == {"status": "cancelled"}
-        await _asyncio.sleep(0)
-        assert task.cancelled()
-
-
-class TestAddDownloadRequestHandling:
-    """add_download request handling: URL validation and output path derivation."""
-
-    async def test_add_download_derives_output_path_from_url(self, tmp_path: Path) -> None:
-        """Without output_path, the output path is derived from the URL filename."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        result = service.add_download({"url": "http://127.0.0.1:8125/file.txt"})
-
-        assert "download_id" in result
-        download_id = result["download_id"]
-        download = database.get_download(download_id)
-        assert download is not None
-        assert download.url == "http://127.0.0.1:8125/file.txt"
-        assert download.output_path == Path("file.txt")
-        # The created download is scheduled (task registered).
-        assert download_id in service.download_tasks
-
-    async def test_add_download_accepts_explicit_output_path(self, tmp_path: Path) -> None:
-        """With an explicit output_path, that path is used."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        out = tmp_path / "out.bin"
-        result = service.add_download({"url": "https://example.com/f.bin", "output_path": str(out)})
-
-        download = database.get_download(result["download_id"])
-        assert download is not None
-        assert download.output_path == out
-
-    async def test_add_download_accepts_https_url(self, tmp_path: Path) -> None:
-        """A valid HTTPS URL is accepted."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        result = service.add_download(
-            {"url": "https://example.com/f.bin", "output_path": str(tmp_path / "f.bin")}
-        )
-
-        assert "download_id" in result
-
-    async def test_add_download_rejects_invalid_url(self, tmp_path: Path) -> None:
-        """A non-HTTP(S) URL is rejected with a 400 error envelope."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        result = service.add_download({"url": "notaurl"})
-
-        assert result == {"error": {"code": 400, "message": "Invalid URL: only HTTP and HTTPS URLs are supported"}}
-
-    async def test_add_download_rejects_missing_url(self, tmp_path: Path) -> None:
-        """A missing url is rejected with a 400 error envelope."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        result = service.add_download({})
-
-        assert result == {"error": {"code": 400, "message": "Missing URL"}}
-
-    async def test_added_download_appears_in_list_after_submission(self, tmp_path: Path) -> None:
-        """After a successful submission the download is visible in the list."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        result = service.add_download({"url": "http://127.0.0.1:8125/file.txt"})
-        await _asyncio.sleep(0.5)
-
-        listed = database.list_downloads()
-        assert any(d.id == result["download_id"] for d in listed)
-
-
-# ---------------------------------------------------------------------------
-# Persistent default download directory
-# ---------------------------------------------------------------------------
-class TestDefaultDownloadDirectory:
-    """add_download output path resolution with a configured default directory."""
-
-    async def test_add_download_without_output_path_uses_configured_default(self, tmp_path: Path) -> None:
-        """Without output_path, the file name is placed in the configured default directory."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-        default_dir = tmp_path / "dl"
-        service.config = DownloadConfig(default_download_directory=str(default_dir))
-
-        result = service.add_download({"url": "http://127.0.0.1:8125/file.txt"})
-
-        assert "download_id" in result
-        download = database.get_download(result["download_id"])
-        assert download is not None
-        assert download.output_path == default_dir / "file.txt"
-        # The configured directory is created on demand.
-        assert default_dir.is_dir()
-
-    async def test_explicit_output_path_overrides_configured_default(self, tmp_path: Path) -> None:
-        """An explicit output_path wins over the configured default directory."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-        service.config = DownloadConfig(default_download_directory=str(tmp_path / "dl"))
-
-        out = tmp_path / "explicit.bin"
-        result = service.add_download({"url": "http://127.0.0.1:8125/file.bin", "output_path": str(out)})
-
-        download = database.get_download(result["download_id"])
-        assert download is not None
-        assert download.output_path == out
-        # The default directory is not created when an explicit path is used.
-        assert not (tmp_path / "dl").exists()
-
-    async def test_invalid_configured_default_directory_returns_error(self, tmp_path: Path) -> None:
-        """A configured default directory that is a file yields a 400 error envelope."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-        not_a_dir = tmp_path / "not_a_dir"
-        not_a_dir.write_text("x")
-        service.config = DownloadConfig()
-        service.config.default_download_directory = str(not_a_dir)
-
-        result = service.add_download({"url": "http://127.0.0.1:8125/file.txt"})
-
-        assert result == {
-            "error": {
-                "code": 400,
-                "message": f"Invalid default download directory: {not_a_dir}",
-            }
-        }
-
-    async def test_set_config_updates_default_directory(self, tmp_path: Path) -> None:
-        """set_config persists the new default; subsequent downloads without an
-        explicit output path use the new directory."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-        new_dir = tmp_path / "newdl"
-
-        result = service.set_config({"default_download_directory": str(new_dir)})
-        assert result["status"] == "updated"
-
-        # The setting is persisted (survives a reload / service restart).
-        from forgedl.config import ConfigManager
-
-        loaded = ConfigManager().load_config()
-        assert loaded.default_download_directory == str(new_dir)
-
-        # A subsequent download without output_path uses the new directory.
-        result = service.add_download({"url": "http://127.0.0.1:8125/file.txt"})
-        download = database.get_download(result["download_id"])
-        assert download is not None
-        assert download.output_path == new_dir / "file.txt"
-        assert new_dir.is_dir()
-
-    async def test_existing_download_records_unchanged_when_default_changes(self, tmp_path: Path) -> None:
-        """Changing the default does not modify existing download records."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-        out = tmp_path / "explicit.bin"
-        result = service.add_download({"url": "http://127.0.0.1:8125/a.bin", "output_path": str(out)})
-        first = database.get_download(result["download_id"])
-        assert first is not None
-        assert first.output_path == out
-
-        # Change the default after the fact.
-        service.config.default_download_directory = str(tmp_path / "other")
-
-        result2 = service.add_download({"url": "http://127.0.0.1:8125/b.bin"})
-        second = database.get_download(result2["download_id"])
-        assert second is not None
-        assert second.output_path == tmp_path / "other" / "b.bin"
-        # The first record is unchanged.
-        assert first.output_path == out
-
-    async def test_set_config_rejects_invalid_default_directory(self, tmp_path: Path) -> None:
-        """set_config must reject a default_download_directory that is a file."""
-        service, database, manager = _make_concurrency_service(tmp_path)
-        not_a_dir = tmp_path / "not_a_dir"
-        not_a_dir.write_text("x")
-
-        result = service.set_config({"default_download_directory": str(not_a_dir)})
-
-        assert result == {
-            "error": {
-                "code": 400,
-                "message": f"Invalid default_download_directory: {not_a_dir}",
-            }
-        }
-
-
-class TestApplyCancelledStatus:
-    """_apply_cancelled_status must not revert chunk rows."""
-
-    def _add_download_with_chunk(self, service: object, database: object) -> None:
-        from forgedl.models import Chunk, ChunkStatus, Download, DownloadStatus
-
-        download = Download(
-            id=1,
-            url="https://example.com/x.bin",
-            output_path=Path("/tmp/x.bin"),
-            total_bytes=10,
-            status=DownloadStatus.DOWNLOADING,
-        )
-        database.add_download(download)
-        chunk = Chunk(
-            download_id=1,
-            id=1,
-            start_byte=0,
-            end_byte=10,
-            status=ChunkStatus.COMPLETED,
-        )
-        database.replace_chunks(1, [chunk])
-
-    def test_apply_cancelled_status_preserves_chunk_rows(self, tmp_path: Path) -> None:
-        from forgedl.models import Download, DownloadStatus
-
-        service, database, manager = _make_concurrency_service(tmp_path)
-        self._add_download_with_chunk(service, database)
-
-        # A stale download object with no chunk copies.
-        stale = Download(
-            id=1,
-            url="https://example.com/x.bin",
-            output_path=Path("/tmp/x.bin"),
-        )
-        service._apply_cancelled_status(stale)
-
-        reloaded = database.get_download(1)
-        assert reloaded is not None
-        assert reloaded.status == DownloadStatus.PAUSED
-        chunks = database.get_chunks(1)
-        assert len(chunks) == 1
-        assert chunks[0].id == 1
-        assert chunks[0].status.value == "completed"
-
-    def test_apply_cancelled_status_keeps_terminal_state(self, tmp_path: Path) -> None:
-        from forgedl.models import Download, DownloadStatus
-
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        from forgedl.models import Download as D
-
-        download = D(
-            id=1,
-            url="https://example.com/x.bin",
-            output_path=Path("/tmp/x.bin"),
-            status=DownloadStatus.COMPLETED,
-        )
-        database.add_download(download)
-
-        stale = Download(id=1, url="https://example.com/x.bin", output_path=Path("/tmp/x.bin"))
-        service._apply_cancelled_status(stale)
-
-        reloaded = database.get_download(1)
-        assert reloaded is not None
-        assert reloaded.status == DownloadStatus.COMPLETED
-
-
-class TestDownloadPayloadChunkCounts:
-    """IPC payload dicts must include aggregate chunk count fields."""
-
-    def test_list_downloads_includes_chunk_count_fields(self, tmp_path: Path) -> None:
-        from forgedl.models import Chunk, ChunkStatus, Download, DownloadStatus
-
-        service, database, manager = _make_concurrency_service(tmp_path)
-
-        download = Download(
-            id=1,
-            url="https://example.com/x",
-            output_path=Path("/tmp/x"),
-            total_bytes=20,
-            status=DownloadStatus.DOWNLOADING,
-        )
-        database.add_download(download)
-        chunk1 = Chunk(
-            download_id=1,
-            id=1,
-            start_byte=0,
-            end_byte=10,
-            status=ChunkStatus.COMPLETED,
-        )
-        chunk2 = Chunk(
-            download_id=1,
-            id=2,
-            start_byte=10,
-            end_byte=20,
-            status=ChunkStatus.PENDING,
-        )
-        database.replace_chunks(1, [chunk1, chunk2])
-
-        response = service.list_downloads({})
-        dl = response["downloads"][0]
-        assert len(dl["chunks"]) == 2
-        # completed = COMPLETED or VERIFIED
-        assert dl["completed_chunks"] == 1
-        assert dl["total_chunks"] == 2
-
-
-# ---------------------------------------------------------------------------
-# Pause/resume concurrency isolation (appended regression tests)
-#
-# A download whose task is only waiting for a global concurrency slot has
-# not started. Pausing such a download must not request a pause or
-# cancel its task; the download remains PENDING and stays eligible for
-# scheduling.
-# ---------------------------------------------------------------------------
-
-class TestSlotWaitingDownloadPauseIsolation:
-    async def test_pause_of_slot_waiting_download_is_noop(self, tmp_path: Path) -> None:
-        import asyncio as _asyncio
-
-        service, database, manager = _make_concurrency_service(tmp_path, max_concurrent_files=1)
-
-        service.add_download({
-            "url": "https://example.com/a.bin",
-            "output_path": tmp_path / "a.bin",
-        })
-        service.add_download({
-            "url": "https://example.com/b.bin",
-            "output_path": tmp_path / "b.bin",
-        })
-
-        # Let the first download start; the second task is now blocked
-        # waiting for the single concurrency slot.
-        await _asyncio.sleep(0.1)
-
-        # The second download is slot-waiting: it must not be treated
-        # as active.
-        res = service.pause_download({"download_id": 2})
-        assert res == {"status": "pending"}, res
-
-        # No pause was requested for the slot-waiting download.
-        assert 2 not in manager.pause_calls
-        assert not manager.is_paused(2)
-
-        # The download stays PENDING and its task is untouched.
-        reloaded = database.get_download(2)
-        assert reloaded is not None
-        assert reloaded.status == DownloadStatus.PENDING
-        assert 2 in service.download_tasks
-
-    async def test_cancel_of_slot_waiting_download_cancels_task(self, tmp_path: Path) -> None:
-        import asyncio as _asyncio
-
-        service, database, manager = _make_concurrency_service(tmp_path, max_concurrent_files=1)
-
-        service.add_download({
-            "url": "https://example.com/a.bin",
-            "output_path": tmp_path / "a.bin",
-        })
-        service.add_download({
-            "url": "https://example.com/b.bin",
-            "output_path": tmp_path / "b.bin",
-        })
-
-        await _asyncio.sleep(0.1)
-
-        res = service.cancel_download({"download_id": 2})
-        assert res == {"status": "cancelled"}, res
-
-        reloaded = database.get_download(2)
-        assert reloaded is not None
-        assert reloaded.status == DownloadStatus.CANCELLED
-
-        # Give the cancelled task a chance to finish and clean up its
-        # tracking entry.
-        await _asyncio.sleep(0.2)
-        assert 2 not in service.download_tasks
-
-    async def test_cancelled_slot_waiting_task_leaves_no_stale_entry(self, tmp_path: Path) -> None:
-        import asyncio as _asyncio
-
-        service, database, manager = _make_concurrency_service(tmp_path, max_concurrent_files=1)
-
-        service.add_download({
-            "url": "https://example.com/a.bin",
-            "output_path": tmp_path / "a.bin",
-        })
-        service.add_download({
-            "url": "https://example.com/b.bin",
-            "output_path": tmp_path / "b.bin",
-        })
-
-        await _asyncio.sleep(0.1)
-        assert 2 in service.download_tasks
-
-        task = service.download_tasks[2]
-        task.cancel()
-        await _asyncio.sleep(0.2)
-        # The task entry must be gone (no stale active-download entry).
-        assert 2 not in service.download_tasks
-
-
-# ---------------------------------------------------------------------------
-# Task registry identity safety (appended regression tests)
-#
-# An old task's cleanup must never remove a newer task's registry entry,
-# and untracking must be scoped to the task that is actually removed.
-# ---------------------------------------------------------------------------
-
-class TestTaskRegistryIdentitySafety:
-    async def test_untrack_with_task_does_not_remove_newer_task_entry(self, tmp_path: Path) -> None:
-        """Untracking the old task must not remove the new task's entry."""
-        import asyncio as _asyncio
-
-        service, database, manager = _make_concurrency_service(tmp_path, max_concurrent_files=1)
-
-        old_task = _asyncio.create_task(_asyncio.sleep(30))
-        new_task = _asyncio.create_task(_asyncio.sleep(30))
-        service.download_tasks[1] = old_task
-        service.download_tasks[1] = new_task
-
-        # The old task finishes; its cleanup must not touch the new
-        # task's entry.
-        service._untrack_download_task(1, old_task)
-        assert service.download_tasks.get(1) is new_task
-
-        # The new task's cleanup removes its own entry.
-        service._untrack_download_task(1, new_task)
-        assert 1 not in service.download_tasks

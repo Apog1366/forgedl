@@ -314,6 +314,33 @@ class TestQuotes:
         assert parsed.args == []
         assert command.validate(parsed) == f"No closing {quote} in: {text}"
 
+    @pytest.mark.parametrize(
+        "text", ["a" * 300, "foo " + "a" * 300, "'" + "a" * 300 + "'", "a" * 300 + "/b"]
+    )
+    def test_a_name_too_long_for_a_file_typed_alone(self, text: str) -> None:
+        """No file has a name over 255 bytes: it is no command. Looking for
+        one raised ``OSError``, a traceback over the app (#185)."""
+        command = InteractiveDashboard(app_state=AppState()).command
+        error = command.validate(command.parse(text))
+        assert error == f"Unknown command: '{text}' (type 'help' for commands)"
+
+    @pytest.mark.parametrize("command", ["", "download "])
+    async def test_a_path_too_long(self, typed, service, command: str) -> None:
+        """Text written as a path says why it is not read (#185)."""
+        answer = "".join(await typed(command + "./" + "a" * 300))
+        assert answer.startswith("Error reading URL file: Cannot read input file ")
+        assert "File name too long" in answer
+        assert service.added == []
+
+    async def test_a_url_too_long_for_a_file_name(self, typed, service) -> None:
+        """Given to download it is a URL, refused as the CLI refuses it
+        (#185): it said ``Executor error: [Errno 36] File name too long``."""
+        assert await typed("download " + "a" * 300) == [
+            "Added 0 download(s).",
+            "Error: Invalid URL: only HTTP and HTTPS URLs are supported",
+        ]
+        assert service.added == []
+
     @pytest.mark.parametrize("text", ["config 'x", "config 'x'", "it's"])
     def test_an_unknown_command_with_a_quote(self, text: str) -> None:
         command = InteractiveDashboard(app_state=AppState()).command

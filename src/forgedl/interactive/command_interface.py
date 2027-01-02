@@ -25,7 +25,6 @@ import os
 import re
 from collections import deque
 from dataclasses import dataclass
-from pathlib import Path
 
 from prompt_toolkit.buffer import Buffer
 
@@ -230,18 +229,22 @@ def is_file_input(text: str) -> bool:
     downloads the URLs in it, and ``download urls.txt`` does as ``download -i
     urls.txt``, while a URL with no scheme, as ``example.com/file.bin``, is
     sent as a URL.
+
+    ``os.path`` looks for the file and the folder: of a name too long for one
+    (over 255 bytes) it says there is none, where before Python 3.14
+    ``Path.is_file`` raises (#185).
     """
     t = text.strip()
     if not t or _URL_SCHEME.match(t):
         return False
     path = os.path.expanduser(t)
-    if Path(path).is_file():
+    if os.path.isfile(path):
         return True
     if t.startswith(_PATH_STARTS) or "\\" in t or t.endswith(".txt"):
         return True
     # dirname keeps a trailing slash's folder: "example.com/" is not ".".
     folder = os.path.dirname(path)
-    return bool(folder) and Path(folder).is_dir()
+    return os.path.isdir(folder)
 
 
 def _typed_alone(raw: str) -> ParsedCommand | None:
@@ -257,7 +260,7 @@ def _typed_alone(raw: str) -> ParsedCommand | None:
     the service, which refuses it, saying it takes only HTTP and HTTPS.
     """
     as_typed = ParsedCommand(raw=raw, command="download", args=[raw])
-    if _URL_SCHEME.match(raw) or Path(os.path.expanduser(raw)).is_file():
+    if _URL_SCHEME.match(raw) or os.path.isfile(os.path.expanduser(raw)):
         return as_typed
     try:
         words = _words(raw)

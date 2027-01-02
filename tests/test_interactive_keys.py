@@ -462,6 +462,24 @@ class TestTheKeysOnTheSelectedDownload:
             assert app.dashboard._keys == "list"
             assert not app.task.done()
 
+    @pytest.mark.parametrize("pasted", ["http://127.0.0.1:9/a.bin", "y"])
+    async def test_a_paste_at_c_opens_the_command_line(self, pasted: str) -> None:
+        """It answers no and opens the command line, as at the list; it was
+        dropped with no sign (#185). A pasted y is no yes."""
+        async with running() as app:
+            await app.keys("c")
+            asked = app.lines()[-1]
+            await app.keys("\x1b[200~" + pasted + "\x1b[201~")
+
+            assert asked.startswith(" Cancel download #")
+            assert app.lines()[-2:] == ["download " + pasted, COMMAND_BAR]
+            assert app.service.requests == []
+
+            await app.keys("\r")
+            await app.drawn(lambda lines: lines[-1] == LIST_BAR)
+            await _until(lambda: app.service.requests)
+            assert app.service.requests == [("ADD_DOWNLOAD", pasted)]
+
 
 # ---------------------------------------------------------------------------
 # Criterion 3: the command line, opened by a, : or a paste

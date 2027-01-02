@@ -955,7 +955,8 @@ loop, prompt_toolkit's, and starts no thread beside it:
   a path given as its argument. A URL is never a path: one of another scheme
   (`ftp://`), typed alone or given to `download`, and one with no scheme
   (`example.com/file.bin`) given to `download` go to the service, which refuses all
-  but HTTP and HTTPS and says so (#141).
+  but HTTP and HTTPS and says so (#141). Text too long for a file's name (over 255
+  bytes) names no file (#185).
   `_words` splits a command's arguments at the spaces, a part in quotes kept whole
   without them, as the CLI gets it from the shell (#180). A quote opens a part only
   where a word starts, after a `/` or right after another such part, and never in a
@@ -980,7 +981,8 @@ loop, prompt_toolkit's, and starts no thread beside it:
   last draw showed, `_Drawn`), Home/End go to the ends; Space, `t`, `v` and `i` run
   `pause` (`resume` for a paused download), `retry`, `verify` and `info` on the
   selected download through the executor, as if typed with its number (`_act`); `c`
-  asks y/n on the key bar and `y` runs `cancel`, any other key does not; `a` opens
+  asks y/n on the key bar and `y` runs `cancel`, any other key does not, and a
+  paste answers no and opens the command line as at the list (#185); `a` opens
   the command line with `download ` typed, `:` empty, and a paste (prompt_toolkit's
   bracketed paste) with what `_pasted` makes of it: its lines joined by spaces, after
   `download ` unless it starts with a command or is the path of a file of URLs;
